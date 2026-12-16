@@ -1,0 +1,265 @@
+TEST PLAN - CHANGES TO TEST
+Period reviewed: 2026-11-15 through 2026-12-15
+
+Scope note
+---------
+This checklist is based on application and schema files whose filesystem
+timestamps fall in the review period. The local Git history could not be read
+because the repository contains a corrupt object, and the remote repository
+was not available through GitHub. Therefore, this is the best-effort scope
+identified from the workspace, not a verified list of commits or a record of
+tests already run.
+
+Run these checks in a staging environment with a test database and synthetic
+registrant data. Do not use real personal data or production email addresses.
+Record each result as PASS, FAIL, or BLOCKED and include the environment,
+date, and any relevant error/log reference.
+
+PREPARATION
+-----------
+[ ] Confirm PHP, MySQL, and mail configuration match the intended deployment.
+[ ] Back up the staging database before applying schema changes.
+[ ] Prepare test courses covering:
+    - Practical MAYGAS with at least two venues/time bands and limited capacity.
+    - Non-practical MAYGAS.
+    - FUSIOGAS.
+[ ] Prepare test administrator/promoter accounts and synthetic registrants.
+[ ] Configure mail capture or a safe test recipient for waitlist notifications.
+[ ] Apply each applicable SQL migration to a disposable copy of the current
+    schema, once, and verify the resulting indexes/foreign key before testing.
+
+PROJECT EXAMPLES AND QUICK RUN
+-----------------------------
+The repository does not include a PHPUnit or browser-test suite. Use the
+following examples for a manual staging run. Replace <staging-host> and the
+course codes with values from your staging environment; the QR form requires
+an existing course code.
+
+Example URLs:
+  https://<staging-host>/curso/qr-form.php?c=<PRACTICAL_MAYGAS_COURSE_CODE>&m=m
+  https://<staging-host>/curso/qr-form.php?c=<NONPRACTICAL_MAYGAS_COURSE_CODE>&m=m
+  https://<staging-host>/curso/qr-form.php?c=<FUSIOGAS_COURSE_CODE>&m=f
+
+Use synthetic staging data only. Example values for a registrant:
+  Nombre: Ana
+  Apellido: Prueba
+  DNI: 11111111 (only if unused in the staging database)
+  Celular: 1100000000
+  Mail and confirmation: qa@example.test
+  Gasista matriculado: No
+  Provincia/localidad: choose values present in the staging database
+
+Quick QR flow:
+[ ] Open the practical MAYGAS URL and fill the form with the example values.
+    Expected: the registration proceeds to the schedule-selection page.
+[ ] Select an available band and confirm it.
+    Expected: the result page shows the course, date, venue, and selected time.
+[ ] Repeat with a second unused synthetic DNI after filling all band capacity.
+    Expected: the page offers the waitlist and then shows a waitlist result.
+[ ] Open the non-practical MAYGAS URL.
+    Expected: the ordinary registration flow does not ask for a practical band.
+[ ] Open the FUSIOGAS URL.
+    Expected: the FUSIOGAS branding/course is used and the existing flow works.
+[ ] On any form, enter mail "bad-mail" or make the two email fields differ.
+    Expected: the form identifies the invalid/mismatched email and does not
+    complete the registration.
+
+Quick PHP syntax checks (run from the project root; each must report no syntax
+errors):
+  php -l admin/php/maygas.php
+  php -l admin/php/maygas_qr.php
+  php -l admin/curso_practico_nuevo.php
+  php -l admin/curso_actualizar.php
+  php -l admin/curso_grabar.php
+  php -l admin/inscripto_contacto_grabar.php
+  php -l curso/qr-form.php
+  php -l curso/qr-form-practico-confirmar.php
+  php -l curso/qr-form-practico-resultado.php
+  php -l admin/examenes/examen_logica.php
+
+Database checks (run against the disposable staging database):
+  -- Look for conflicts before applying the schedule-uniqueness migration.
+  SELECT horario_curso_id, horario_espacio_id, horario_inicio, COUNT(*) AS n
+  FROM maygas_horarios
+  GROUP BY horario_curso_id, horario_espacio_id, horario_inicio
+  HAVING COUNT(*) > 1;
+
+  -- Inspect the resulting schema after the migrations.
+  SHOW INDEX FROM maygas_horarios;
+  SHOW CREATE TABLE maygas_reservas_practico;
+  SHOW INDEX FROM maygas_lista_espera_practico;
+
+Expected: the duplicate query returns no rows before migration; the schedule
+table has the unique key for course/venue/start time; reservations reference
+existing schedule rows; the waitlist has a unique key for course/DNI.
+
+1. ADMINISTRATOR ACCESS AND NAVIGATION
+--------------------------------------
+[ ] Submit the admin login with valid test credentials and a valid CAPTCHA.
+    Expected: the administrator reaches the protected area.
+[ ] Try missing/invalid credentials and missing/invalid CAPTCHA.
+    Expected: access is denied and no authenticated session is created.
+[ ] Log out, then open a protected admin page directly.
+    Expected: the session is ended and access is redirected to login.
+[ ] Navigate the updated admin header/index and open course, enrollment, and
+    exam sections.
+    Expected: links render and point to the correct pages.
+
+2. EXAMS AND QUESTIONS
+----------------------
+[ ] Create an active exam with a name and passing threshold.
+    Expected: it is saved and appears in the exam list.
+[ ] Submit an exam without its required name.
+    Expected: validation is shown and no incomplete exam is created.
+[ ] Add a new question to an exam, including its answer options and correct
+    answer; verify the suggested order and saved order.
+    Expected: the question and answers appear under the intended exam.
+[ ] Select existing questions for an exam, assign order, save, and reopen it.
+    Expected: the selection/order persists without duplicate assignments.
+[ ] Deactivate a question used by an exam and verify it remains associated;
+    reactivate it from the inactive-question list.
+    Expected: its active state changes and it is not lost from exam records.
+[ ] Attempt permanent deletion of a question assigned to an exam, then try
+    deleting an unassigned question.
+    Expected: assigned questions cannot be permanently deleted; an eligible
+    unassigned question can be deleted only after confirmation.
+[ ] Toggle an exam active/inactive and try to start it in each state.
+    Expected: only an active exam can be started.
+[ ] Complete an exam with scores on both sides of the passing threshold.
+    Expected: the pass/fail result matches the configured threshold.
+[ ] Start an exam, save progress, reload or reopen the page, and restore the
+    saved progress; then choose another exam.
+    Expected: answers/current progress are restored once, and choosing another
+    exam clears the previous in-progress exam state.
+
+3. PRACTICAL MAYGAS COURSE AND SCHEDULE ADMINISTRATION
+------------------------------------------------------
+[ ] Create a practical MAYGAS course and open its schedule configuration.
+    Expected: venue, address/map link, time bands, and capacity can be entered.
+[ ] Add multiple bands and save; reopen the course.
+    Expected: all configured bands and capacities persist and display correctly.
+[ ] Try to create a duplicate band with the same course, venue, and start time.
+    Expected: the database/application rejects the duplicate.
+[ ] Use the same start time for a different venue or course.
+    Expected: it is allowed when it does not duplicate the unique
+    course/venue/start-time combination.
+[ ] Edit course details and add/remove an unreserved band.
+    Expected: the changes persist and the displayed course data is current.
+[ ] Submit invalid band values (missing times, non-positive capacity, or an
+    end time not later than the start).
+    Expected: validation rejects the values without partially saving changes.
+[ ] Attempt a schedule-changing POST without a valid CSRF token.
+    Expected: the request is rejected and stored schedule data is unchanged.
+[ ] Review displayed enrollee totals for a course containing a registration,
+    a confirmed reservation, and a waitlisted registrant.
+    Expected: distinct registrants are counted once, including waitlisted
+    registrants.
+
+4. PUBLIC QR REGISTRATION AND RESERVATION
+-----------------------------------------
+[ ] Open a valid QR registration URL and submit valid synthetic data.
+    Expected: the applicable registration form and course details load.
+[ ] Check required-field, invalid DNI, invalid email, and mismatched email
+    confirmation validation.
+    Expected: invalid data is identified and cannot be submitted as valid.
+[ ] Enter a known test DNI.
+    Expected: existing test profile data is populated where available and can
+    be reviewed before continuing.
+[ ] Check province/locality selection and course selection.
+    Expected: locality choices correspond to the selected province and the
+    selected course is retained through the next step.
+[ ] Register for a practical MAYGAS course with an available band.
+    Expected: only selectable bands with capacity are offered; confirmation
+    records one reservation and displays course/date/brand/venue/time.
+[ ] Fill a band to capacity, then refresh/reopen the schedule.
+    Expected: the full band is no longer selectable for a new registrant.
+[ ] Submit a stale band selection after its time/capacity changed.
+    Expected: no over-capacity reservation is created; the user is asked to
+    reload and select an available band, or is placed on the waitlist if none
+    remain.
+[ ] Attempt to reserve a second band for the same registrant/course.
+    Expected: duplicate reservation is prevented and the existing reservation
+    is handled clearly.
+[ ] With every band full, choose the waitlist option.
+    Expected: one waitlist record is created and the result page clearly says
+    the registrant is waitlisted.
+[ ] Verify the waitlist notification using the safe mail capture.
+    Expected: successful delivery is reported; a mail failure is not presented
+    as a successful notification, while the registered waitlist state remains
+    visible.
+[ ] Submit the waitlist request twice for the same course/DNI.
+    Expected: the unique course/DNI constraint prevents duplicate waitlist
+    entries and the user receives a clear result.
+[ ] Run the existing FUSIOGAS and non-practical MAYGAS QR flows.
+    Expected: they continue to register without practical time-band selection.
+
+5. PROMOTER/ADMIN CONTACT AND REGISTRATION UPDATES
+-------------------------------------------------
+[ ] Open a FUSIOGAS registrant and a MAYGAS registrant in the contact editor.
+    Expected: the correct brand-specific data is loaded for each.
+[ ] Save valid contact details for each brand, then reopen the record.
+    Expected: changes persist against the intended registrant and brand.
+[ ] For a practical MAYGAS registrant, load available time bands in the
+    contact/update workflow and change the reservation to another available
+    band.
+    Expected: the current reservation is identifiable, unavailable bands are
+    excluded, and the final reservation is consistent with the course.
+[ ] Try invalid or mismatched registrant identifiers in an update request.
+    Expected: the update is rejected and another registrant's record is not
+    modified.
+[ ] Check promoter DNI lookup and attendance/registration pages after updates.
+    Expected: lookup still returns the right synthetic record and updated
+    course/reservation details are consistent.
+
+6. DATABASE MIGRATIONS AND CONSTRAINTS
+--------------------------------------
+[ ] On a disposable database, inspect existing duplicate schedule tuples before
+    applying the schedule uniqueness migration.
+    Expected: any pre-existing conflicts are identified for deliberate cleanup
+    before the one-time migration.
+[ ] Apply the schedule uniqueness migration once and inspect the unique key.
+    Expected: uniqueness is enforced for course + venue + start time.
+[ ] Apply the reservation foreign-key migration once and inspect the foreign
+    key and supporting index.
+    Expected: every reservation references an existing schedule row; inserting
+    a reservation for a nonexistent schedule is rejected.
+[ ] Create the waitlist table and inspect its keys.
+    Expected: course + DNI is unique, and installer lookup is indexed.
+[ ] Add two waitlist rows with the same course/DNI and then with the same DNI
+    in a different course.
+    Expected: the duplicate in one course is rejected; the different-course
+    entry is allowed.
+[ ] Run representative QR reservation, admin schedule edit, and waitlist tests
+    after the migrations.
+    Expected: application queries work with the migrated schema and no orphan
+    reservations are created.
+
+7. REGRESSION / ERROR HANDLING
+------------------------------
+[ ] Revisit admin course listing/editing, province/locality lookup, and
+    registrant search pages touched during the review period.
+    Expected: pages load, filters/search results work, and existing course
+    records remain available.
+[ ] Verify database/mail failures in staging are logged and shown as an
+    actionable failure rather than a false success.
+[ ] Check browser console and PHP/server logs for errors during all scenarios.
+[ ] Confirm the public result pages do not expose server diagnostics to
+    unauthenticated visitors.
+
+TEST RECORD
+-----------
+Environment:
+Database/schema version:
+Tester:
+Date:
+
+Section results (PASS / FAIL / BLOCKED):
+1. Admin access/navigation:
+2. Exams/questions:
+3. Practical course/schedules:
+4. QR registration/reservation:
+5. Contact/registration updates:
+6. Database migrations:
+7. Regression/error handling:
+
+Failures, evidence, and follow-up:

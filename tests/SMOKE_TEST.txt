@@ -1,0 +1,128 @@
+FUSIOGAS - QUICK SMOKE TEST
+==========================
+
+Purpose: verify the main recent features still work after deployment.
+Time: about 5-10 minutes with staging data.
+
+Run only against staging. Use synthetic registrants and a mail-capture inbox;
+the practical MAYGAS test creates a registration/reservation.
+
+SETUP
+-----
+In the terminal, replace the example values below with your actual site URL
+and course codes, then run these assignments in the same terminal session
+before the curl commands. Do not type the angle-bracket placeholders literally.
+
+  export BASE_URL="https://your-staging-host"
+  export MAYGAS_CODE="existing-practical-MAYGAS-course-code"
+  export FUSIOGAS_CODE="existing-FUSIOGAS-course-code"
+
+BASE_URL must include the host (and any app path prefix, if applicable), for
+example "https://staging.example.com" or "http://localhost/fusiogas".
+Use the course codes shown for existing courses in the staging admin.
+
+1. PHP CHECKS
+-------------
+Run from the project root:
+
+  php tests/aviso_examen_test.php
+  php -l admin/curso_aviso_examen.php
+  php -l admin/php/maygas_examen.php
+  php -l tests/aviso_examen_test.php
+  php -l admin/php/maygas.php
+  php -l admin/php/maygas_qr.php
+  php -l curso/qr-form.php
+  php -l curso/qr-form-practico-confirmar.php
+  php -l curso/qr-form-practico-resultado.php
+  php -l admin/examenes/examen_logica.php
+
+PASS: the test command reports PASS for each case (it requires PHP CLI with
+PDO SQLite); the syntax commands report "No syntax errors detected". The test
+uses synthetic data and a fake mail function; it does not send real email.
+Two mail-server error messages are expected from simulated failures. The
+SQLite test does not replace testing against MySQL or the full web flow.
+
+2. PUBLIC QR FORMS
+------------------
+Run:
+
+  curl -fsS "$BASE_URL/curso/qr-form.php?c=$MAYGAS_CODE&m=m" | grep -q fomularioQr && echo PASS || echo FAIL
+  curl -fsS "$BASE_URL/curso/qr-form.php?c=$FUSIOGAS_CODE&m=f" | grep -q fomularioQr && echo PASS || echo FAIL
+
+PASS: both print PASS. The MAYGAS and FUSIOGAS forms load.
+
+3. PRACTICAL MAYGAS REGISTRATION
+--------------------------------
+In a browser, open:
+
+  $BASE_URL/curso/qr-form.php?c=$MAYGAS_CODE&m=m
+
+Use synthetic values, for example:
+  Nombre: Ana
+  Apellido: Prueba
+  DNI: an unused test DNI
+  Mail and confirmation: qa@example.test
+  Gasista matriculado: No
+  Celular, province, and locality: valid staging values
+
+[ ] Submit the form, select an available time band, and confirm.
+    PASS: the result says the registration is confirmed and shows the course,
+    date, venue, and selected time.
+[ ] Repeat with a second unused test DNI after making all bands full.
+    PASS: the form offers the waitlist; submit it and confirm the result says
+    the registrant is on the waitlist.
+[ ] Check the mail-capture inbox.
+    PASS: the waitlist notification is received, or the result explicitly
+    reports that notification could not be sent.
+
+4. ADMIN AND EXAMS
+------------------
+[ ] Sign in to the staging admin with the test account and valid CAPTCHA.
+    PASS: the admin home, course list (admin/cursos_listado.php), and exam
+    list (admin/examenes/examenes.php) open without PHP/database errors.
+[ ] Edit and save one FUSIOGAS course, then one MAYGAS course.
+    PASS: after each save, the course list is filtered to that course's brand.
+[ ] After applying admin/maygas_examen_curso.sql on staging, open a MAYGAS
+    theoretical course, choose "Vincular examen", and enter an active exam ID.
+    PASS: the exam is shown after saving and reopening. Replace it with another
+    active ID, then remove it; each change persists.
+[ ] Try a nonexistent or inactive exam ID.
+    PASS: the request is rejected and the previously linked exam is unchanged.
+[ ] Open "Avisar examen por correo" for a theoretical MAYGAS course with an
+    active assigned exam. With MAYGAS_EXAM_PORTAL_URL unset, verify the send
+    button is disabled and a direct POST is also rejected.
+[ ] For a staging-only mail-capture test, configure MAYGAS_EXAM_PORTAL_URL as
+    the real HTTPS exam portal URL in the PHP server environment. Use synthetic
+    approved/unapproved registrants and a mail-capture service. Confirm the
+    recipient count, then send only after checking the confirmation box.
+    PASS: only approved recipients with valid mail receive individual notices;
+    invalid/missing contacts and any send failures are reported. Refreshing the
+    submitted form does not resend; a new confirmed send can repeat notices.
+[ ] Open a practical MAYGAS course and a FUSIOGAS course.
+    PASS: neither displays the exam-link button.
+[ ] Sign out and open an admin page again.
+    PASS: access is redirected to login.
+
+5. DEPLOYED DATABASE SCHEMA
+---------------------------
+In the staging MySQL client, run:
+
+  SHOW INDEX FROM maygas_horarios;
+  SHOW CREATE TABLE maygas_reservas_practico;
+  SHOW INDEX FROM maygas_lista_espera_practico;
+
+PASS: the schedule has unique key
+uq_banda_curso_espacio_inicio; reservations have foreign key
+fk_maygas_reserva_horario; the waitlist has unique key
+uq_maygas_lista_espera_curso_dni.
+
+If any step fails, mark the smoke test FAIL, save the error/log details, and
+stop before testing production.
+
+RESULT
+------
+Date:
+Environment:
+Tester:
+Overall: PASS / FAIL / BLOCKED
+Notes:

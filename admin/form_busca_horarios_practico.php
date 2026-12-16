@@ -1,0 +1,32 @@
+<?php
+ob_start();
+require_once __DIR__ . '/inc_login_tope.php';
+ob_end_clean();
+
+header('Content-Type: application/json; charset=utf-8');
+
+require_once __DIR__ . '/datos.php';
+require_once __DIR__ . '/php/maygas.php';
+
+$courseId = filter_var($_GET['id_curso'] ?? '', FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+$dni = filter_var($_GET['dni'] ?? '', FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+
+if ($courseId === false || $dni === false) {
+    http_response_code(400);
+    echo json_encode(['error' => 'El curso o el DNI no son válidos.']);
+    exit;
+}
+
+try {
+    $slots = maygas_listar_horarios_disponibles($conn, $courseId, $dni);
+    echo json_encode(['slots' => $slots], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+} catch (InvalidArgumentException $exception) {
+    http_response_code(400);
+    echo json_encode(['error' => $exception->getMessage()], JSON_UNESCAPED_UNICODE);
+} catch (Throwable $exception) {
+    error_log('Error al consultar horarios prácticos MAYGAS: ' . $exception->getMessage());
+    http_response_code(500);
+    echo json_encode(['error' => 'No se pudieron cargar los horarios. Intentá nuevamente.'], JSON_UNESCAPED_UNICODE);
+}
+
+$conn->close();
