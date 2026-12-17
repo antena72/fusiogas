@@ -67,6 +67,13 @@ include('inc_login_tope.php');
 						</div>
 					</div>
 
+					<div id="maygas_examen_container" class="d-none">
+						<hr>
+						<label class="form-label" for="examen_id">ID de examen activo (opcional)</label>
+						<input class="form-control" type="number" id="examen_id" name="examen_id" min="1" step="1" disabled>
+						<a href="examenes/examenes.php" target="_blank" rel="noopener noreferrer">Ver exámenes e IDs</a>
+					</div>
+
 					<hr>
 
 					<label class="text-uppercase">Seleccione promotor</label>
@@ -198,6 +205,8 @@ include('inc_login_tope.php');
 <script>
 	const maygasTipoContainer = document.getElementById("maygas_tipo_container");
 	const maygasTipoRadios = document.querySelectorAll('input[name="curso_formato"]');
+	const maygasExamenContainer = document.getElementById("maygas_examen_container");
+	const examenId = document.getElementById("examen_id");
 
 	function actualizarTipoMaygas() {
 		const mostrar = document.querySelector('input[name="curso_marca"]:checked').value === "maygas";
@@ -205,9 +214,15 @@ include('inc_login_tope.php');
 		maygasTipoRadios.forEach((radio) => {
 			radio.disabled = !mostrar;
 		});
+		const mostrarExamen = mostrar && document.getElementById("maygas_tipo_teorico").checked;
+		maygasExamenContainer.classList.toggle("d-none", !mostrarExamen);
+		examenId.disabled = !mostrarExamen;
 	}
 
 	document.querySelectorAll('input[name="curso_marca"]').forEach((radio) => {
+		radio.addEventListener("change", actualizarTipoMaygas);
+	});
+	maygasTipoRadios.forEach((radio) => {
 		radio.addEventListener("change", actualizarTipoMaygas);
 	});
 

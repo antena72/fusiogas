@@ -7,6 +7,7 @@
     <meta charset="UTF-8" />
     <?php
     include('datos.php');
+    require_once __DIR__ . '/php/maygas.php';
     include_once '../qr/phpqrcode/qrlib.php';
     include('inc_head.php');
     ?>
@@ -49,7 +50,14 @@
 
     if ($result_rs && $result_rs->num_rows > 0) {
         $row = $result_rs->fetch_assoc();
-
+        $estadoCurso = null;
+        $errorEstadoCurso = '';
+        try {
+            $estadoCurso = curso_obtener_estado($conn, (int) $row['id_curso']);
+        } catch (mysqli_sql_exception | RuntimeException | InvalidArgumentException $exception) {
+            maygas_log($exception->getMessage());
+            $errorEstadoCurso = 'No se pudo consultar el estado del curso.';
+        }
         //DISTINTOS CURSOS POR MARCA    
         if ($row['curso_marca'] == 'fusiogas') {
             $curso = $row['nombre_curso'];
@@ -197,6 +205,11 @@
                         <div class="col">
                             <img class="mb-3" src="<?= $logo_marca; ?>" alt="">
                             <h6>Nombre de curso: <?= $row['ano_curso'].$curso ?></h6>
+                            <?php if ($estadoCurso !== null): ?>
+                                <h6>Estado: <span class="badge <?= $estadoCurso === 1 ? 'bg-success' : 'bg-secondary' ?>"><?= $estadoCurso === 1 ? 'Activo' : 'Inactivo' ?></span></h6>
+                            <?php else: ?>
+                                <div class="alert alert-danger" role="alert"><?= htmlspecialchars($errorEstadoCurso, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></div>
+                            <?php endif; ?>
                         </div>
                         <div class="row mb-3">
                             <div class="col">

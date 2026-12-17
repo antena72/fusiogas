@@ -186,6 +186,25 @@ include_once 'inc_head.php';
 		ORDER BY f.apellido
         ";
     }
+    $avisarExamenAlGuardar = $marca === 'maygas' && $formatoCurso === 'teorico' && $idCurso > 0;
+    $advertenciaExamen = '';
+    if ($avisarExamenAlGuardar) {
+        require_once __DIR__ . '/../admin/php/maygas.php';
+        require_once __DIR__ . '/../admin/php/maygas_examen.php';
+        $tokenAsistencia = maygas_csrf_token();
+        try {
+            $cursoExamen = avisoExamenObtenerCurso($conn, $idCurso);
+            if (!$cursoExamen) {
+                throw new RuntimeException('No se encontró el curso al verificar su examen.');
+            }
+            if (!avisoExamenCursoTieneExamenActivo($cursoExamen)) {
+                $advertenciaExamen = 'Este curso no tiene un examen activo asignado. La asistencia se puede guardar, pero no se enviarán avisos de examen. Contactá a un administrador para vincularlo.';
+            }
+        } catch (mysqli_sql_exception | RuntimeException $exception) {
+            error_log('No se pudo verificar el examen para la asistencia: ' . $exception->getMessage());
+            $advertenciaExamen = 'No se pudo verificar si el curso tiene un examen activo asignado. El envío del aviso se verificará al guardar la asistencia.';
+        }
+    }
     ?>
     <div class="container">
         <?php
@@ -226,6 +245,11 @@ include_once 'inc_head.php';
 
             <div class="row">
                 <div class="col-12">
+                    <?php if ($advertenciaExamen !== ''): ?>
+                        <div class="alert alert-warning" role="alert">
+                            <?= htmlspecialchars($advertenciaExamen, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>
+                        </div>
+                    <?php endif; ?>
 
                     <?php
                     $i = 0;
@@ -242,6 +266,10 @@ include_once 'inc_head.php';
                                 <input type='hidden' name='nombre_curso' value='<?= $nombre_curso[0] ?>'>
                                 <input type='hidden' name='promotor' value='<?= $nombre_curso[1] ?>'>
                                 <input type='hidden' name='marca' value='<?= $marca ?>'>
+                                <input type='hidden' name='id_curso' value='<?= (int) $idCurso ?>'>
+                                <?php if ($avisarExamenAlGuardar): ?>
+                                    <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($tokenAsistencia, ENT_QUOTES, 'UTF-8') ?>">
+                                <?php endif; ?>
                                 <input type='hidden' name='fecha_curso' value='<?= $fecha_curso_picker ?>'>
                                 <tr class="text-center">
                                     <th>Apellido</th>
@@ -317,7 +345,12 @@ include_once 'inc_head.php';
                                         <td></td>
                                     </tr>
                                     <tr align='center'>
-                                        <td colspan="<?= !empty($mostrarHorario) ? 8 : 7 ?>"><input class="btn btn-secondary" name="cargarAsistencia" type='submit' value='cargar asistencia'></td>
+                                        <td colspan="<?= !empty($mostrarHorario) ? 8 : 7 ?>">
+                                            <?php if ($avisarExamenAlGuardar): ?>
+                                                <p>Se avisará por correo a quienes asistieron, una sola vez por curso y con un examen activo vinculado.</p>
+                                            <?php endif; ?>
+                                            <input class="btn btn-secondary" name="cargarAsistencia" type='submit' value="<?= $avisarExamenAlGuardar ? 'cargar asistencia y aviso de examen' : 'cargar asistencia' ?>">
+                                        </td>
                                     </tr>
 
                             </form>

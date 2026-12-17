@@ -169,11 +169,11 @@ function maygas_qr_token_valido($token): bool
         && hash_equals($_SESSION['qr_practico_csrf'], $token);
 }
 
-function maygas_qr_guardar_instalador(mysqli $conn, array $data, array $course): int
+function maygas_qr_guardar_instalador(mysqli $conn, array $data, array $course, bool $preservarCurso = false): int
 {
     $dni = (int) $data['dni'];
     $stmt = $conn->prepare(
-        'SELECT id
+        'SELECT id, fecha_curso
          FROM fusiogas_capacitacion
          WHERE dni = ?
          ORDER BY id DESC
@@ -209,7 +209,10 @@ function maygas_qr_guardar_instalador(mysqli $conn, array $data, array $course):
     $licensor = $data['cat_otorgada'];
     $fusionTraining = $data['termofusiona'];
     $training = $data['capacitacion'];
-    $courseDate = (string) $course['fecha_curso'];
+    if ($preservarCurso && !$installer) {
+        throw new RuntimeException('No se encontró el instalador de la reserva existente.');
+    }
+    $courseDate = $preservarCurso ? $installer['fecha_curso'] : (string) $course['fecha_curso'];
 
     if ($installer) {
         $installerId = (int) $installer['id'];
@@ -514,7 +517,8 @@ function maygas_qr_confirmar_reserva(
     array $course,
     int $slotId,
     string $expectedStart,
-    string $expectedEnd
+    string $expectedEnd,
+    ?string $confirmacionCambio = null
 ): array {
     if (!$conn->begin_transaction()) {
         throw new RuntimeException('No se pudo iniciar la confirmación de la inscripción.');
@@ -524,6 +528,8 @@ function maygas_qr_confirmar_reserva(
         $courseId = (int) $course['id_curso'];
         maygas_bloquear_curso_practico($conn, $courseId, (string) $course['nombre_curso_maygas']);
 
+        maygas_bloquear_inscripciones_instalador($conn, (int) $data['dni']);
+        maygas_comprobar_cambio_reserva($conn, (int) $data['dni'], $courseId, $confirmacionCambio);
         $installerId = maygas_qr_guardar_instalador($conn, $data, $course);
         $dni = (int) $data['dni'];
         $courseCode = (string) $course['nombre_curso_maygas'];
@@ -537,7 +543,8 @@ function maygas_qr_confirmar_reserva(
             $courseCode,
             $slotId,
             $expectedStart,
-            $expectedEnd
+            $expectedEnd,
+            $confirmacionCambio
         );
         maygas_qr_actualizar_registro_maygas($conn, $installerId, $dni, $course);
 
@@ -607,10 +614,14 @@ function maygas_qr_registrar_lista_espera(mysqli $conn, array $data, array $cour
         $courseId = (int) $course['id_curso'];
         maygas_bloquear_curso_practico($conn, $courseId, (string) $course['nombre_curso_maygas']);
 
-        $installerId = maygas_qr_guardar_instalador($conn, $data, $course);
         $dni = (int) $data['dni'];
-        maygas_qr_asegurar_registro_maygas($conn, $installerId, $dni, $course);
-        maygas_qr_actualizar_registro_maygas($conn, $installerId, $dni, $course);
+        maygas_bloquear_inscripciones_instalador($conn, $dni);
+        $otherReservations = maygas_reservas_otros_practicos($conn, $dni, $courseId, true, false);
+        $installerId = maygas_qr_guardar_instalador($conn, $data, $course, $otherReservations !== []);
+        if ($otherReservations === []) {
+            maygas_qr_asegurar_registro_maygas($conn, $installerId, $dni, $course);
+            maygas_qr_actualizar_registro_maygas($conn, $installerId, $dni, $course);
+        }
 
         $stmt = $conn->prepare(
             'INSERT INTO maygas_lista_espera_practico

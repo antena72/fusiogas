@@ -5,7 +5,8 @@ if (isset($_POST)) {
 	if (!isset($_POST['g-recaptcha-response']) || empty($_POST['g-recaptcha-response'])) {
 		echo 'reCAPTHCA verification failed, please try again.';
 	} else {
-		$secret = '6LeoNXYqAAAAAO-0P8h4I5NH9mpYs1qT88jpZWzI';
+		require_once __DIR__ . '/../php/recaptcha_config.php';
+		$secret = recaptcha_secret();
 		$ch = curl_init();
 		curl_setopt($ch, CURLOPT_URL, 'https://www.google.com/recaptcha/api/siteverify?secret=' . $secret . '&response=' . $_POST['g-recaptcha-response']);
 		curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);

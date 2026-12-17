@@ -97,7 +97,8 @@ try {
             $course,
             (int) $slotId,
             $expectedStart,
-            $expectedEnd
+            $expectedEnd,
+            is_string($_POST['confirmar_cambio_reserva'] ?? null) ? $_POST['confirmar_cambio_reserva'] : null
         );
         $_SESSION['qr_practico_resultado'] = [
             'estado' => 'confirmada',
@@ -113,6 +114,9 @@ try {
         $conn->close();
         header('Location: qr-form-practico-resultado.php');
         exit;
+    } catch (MaygasConfirmacionCambioReserva $exception) {
+        $conn->close();
+        $redirectToSchedule($exception->getMessage());
     } catch (InvalidArgumentException $exception) {
         $slots = maygas_listar_horarios_disponibles(
             $conn,

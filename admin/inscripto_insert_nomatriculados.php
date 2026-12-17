@@ -8,10 +8,11 @@ include ('datos.php');
     if(isset($_POST['g-recaptcha-response']) && !empty($_POST['g-recaptcha-response'])) {
       
       // Tomamos el resultado del captcha
+      require_once __DIR__ . '/php/recaptcha_config.php';
       $captcha=$_POST['g-recaptcha-response'];
     
       // Lo verificamos contra la API
-      $response=file_get_contents("https://www.google.com/recaptcha/api/siteverify?secret=6LdulP8UAAAAAEkRSTqya1RNmuIJSFpQnnoHYUtp&response=".$captcha."&remoteip=".$_SERVER['REMOTE_ADDR']);
+      $response=file_get_contents("https://www.google.com/recaptcha/api/siteverify?secret=" . rawurlencode(recaptcha_secret('RECAPTCHA_LEGACY_SECRET')) . "&response=".$captcha."&remoteip=".$_SERVER['REMOTE_ADDR']);
 
       // Si es correcto
       if($response.success == true) {

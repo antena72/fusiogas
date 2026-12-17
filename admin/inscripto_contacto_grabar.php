@@ -136,7 +136,10 @@ try {
             $dni,
             $courseId,
             $courseCode,
-            $slotId
+            $slotId,
+            null,
+            null,
+            is_string($_POST['confirmar_cambio_reserva'] ?? null) ? $_POST['confirmar_cambio_reserva'] : null
         );
 
         if ($existingMaygasRecord) {

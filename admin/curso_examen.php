@@ -3,6 +3,7 @@ ob_start();
 require_once __DIR__ . '/inc_login_tope.php';
 require_once __DIR__ . '/datos.php';
 require_once __DIR__ . '/php/maygas.php';
+require_once __DIR__ . '/php/maygas_examen.php';
 
 $courseId = maygas_leer_id_curso();
 $message = '';
@@ -64,36 +65,7 @@ try {
             if ($examId === false) {
                 throw new InvalidArgumentException('Ingresá un ID de examen válido.');
             }
-            $stmt = $conn->prepare("SELECT examen_id FROM maygas_examenes WHERE examen_id = ? AND examen_activo = 'si' FOR UPDATE");
-            if (!$stmt) {
-                throw new RuntimeException('No se pudo preparar la consulta del examen: ' . $conn->error);
-            }
-            $stmt->bind_param('i', $examId);
-            if (!$stmt->execute()) {
-                throw new RuntimeException('No se pudo consultar el examen: ' . $stmt->error);
-            }
-            $result = $stmt->get_result();
-            if (!$result) {
-                throw new RuntimeException('No se pudo leer el examen: ' . $stmt->error);
-            }
-            $exam = $result->fetch_assoc();
-            $stmt->close();
-            if (!$exam) {
-                throw new InvalidArgumentException('No se encontró un examen activo con ese ID.');
-            }
-
-            $stmt = $conn->prepare(
-                'INSERT INTO maygas_examen_curso (curso_id, examen_id) VALUES (?, ?)
-                 ON DUPLICATE KEY UPDATE examen_id = VALUES(examen_id)'
-            );
-            if (!$stmt) {
-                throw new RuntimeException('No se pudo preparar la vinculación: ' . $conn->error);
-            }
-            $stmt->bind_param('ii', $courseId, $examId);
-            if (!$stmt->execute()) {
-                throw new RuntimeException('No se pudo vincular el examen: ' . $stmt->error);
-            }
-            $stmt->close();
+            maygas_vincular_examen($conn, $courseId, $examId);
             $successMessage = 'El examen quedó vinculado al curso.';
         } elseif ($action === 'quitar') {
             $stmt = $conn->prepare('DELETE FROM maygas_examen_curso WHERE curso_id = ?');
@@ -140,7 +112,10 @@ try {
     $linkedExam = $result->fetch_assoc();
     $stmt->close();
     $canEdit = true;
-    if (isset($_SESSION['curso_examen_flash'])) {
+    if (isset($_SESSION['curso_examen_error_flash'])) {
+        $message = $_SESSION['curso_examen_error_flash'];
+        unset($_SESSION['curso_examen_error_flash']);
+    } elseif (isset($_SESSION['curso_examen_flash'])) {
         $message = $_SESSION['curso_examen_flash'];
         $messageType = 'success';
         unset($_SESSION['curso_examen_flash']);
@@ -198,7 +173,7 @@ ob_end_flush();
                             <input type="hidden" name="id_curso" value="<?= (int) $courseId ?>">
                             <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8') ?>">
                             <input type="hidden" name="accion" value="quitar">
-                            <button class="btn btn-outline-danger" type="submit">Quitar vínculo</button>
+                            <button class="btn btn-outline-danger" type="submit">Quitar vínculo y dejar sin examen</button>
                         </form>
                     <?php else: ?>
                         <p>Este curso todavía no tiene un examen vinculado.</p>
@@ -212,6 +187,10 @@ ob_end_flush();
                         <button class="btn btn-primary" type="submit"><?= $linkedExam ? 'Reemplazar examen' : 'Vincular examen' ?></button>
                         <a class="btn btn-outline-secondary" href="examenes/examenes.php" target="_blank" rel="noopener noreferrer">Ver exámenes e IDs</a>
                     </form>
+                    <?php if (!$linkedExam): ?>
+                        <a class="btn btn-outline-secondary mb-3" href="curso.php?id_curso=<?= (int) $courseId ?>">No vincular ningún examen</a>
+                    <?php endif; ?>
+                    <p class="small">Sin un examen activo vinculado, no se enviarán avisos automáticos de examen.</p>
                 <?php elseif ($course && $messageType === 'danger'): ?>
                     <p><a href="curso_examen.php?id_curso=<?= (int) $courseId ?>">Volver a intentar</a></p>
                 <?php endif; ?>

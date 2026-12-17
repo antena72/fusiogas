@@ -12,7 +12,8 @@ if (isset($_POST)) {
     if (!isset($_POST['g-recaptcha-response']) || empty($_POST['g-recaptcha-response'])) {
         echo 'reCAPTHCA verification failed, please try again.';
     } else {
-        $secret = '6LeoNXYqAAAAAO-0P8h4I5NH9mpYs1qT88jpZWzI';
+        require_once __DIR__ . '/../admin/php/recaptcha_config.php';
+        $secret = recaptcha_secret();
         $ch = curl_init();
         curl_setopt($ch, CURLOPT_URL, 'https://www.google.com/recaptcha/api/siteverify?secret=' . $secret . '&response=' . $_POST['g-recaptcha-response']);
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
@@ -52,24 +53,6 @@ if (isset($_POST)) {
                             $conn->close();
                             ob_end_clean();
                             header('Location: qr-form-horario.php');
-                            exit;
-                        }
-
-                        if ($slots === []) {
-                            $emailSent = maygas_qr_registrar_lista_espera($conn, $pending, $course);
-                            $_SESSION['qr_practico_resultado'] = [
-                                'estado' => 'espera',
-                                'curso' => (string) $course['nombre_curso_maygas'],
-                                'fecha' => date('d/m/Y', strtotime((string) $course['fecha_curso'])),
-                                'marca' => 'MAYGAS',
-                                'lugar' => trim((string) $course['auditorio_curso']),
-                                'provincia' => trim((string) $course['provincia_curso']),
-                                'email_enviado' => $emailSent,
-                            ];
-                            unset($_SESSION['qr_practico_pendiente']);
-                            $conn->close();
-                            ob_end_clean();
-                            header('Location: qr-form-practico-resultado.php');
                             exit;
                         }
 

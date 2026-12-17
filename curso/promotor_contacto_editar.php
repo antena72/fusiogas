@@ -331,6 +331,11 @@ session_start();
 										<option value="">Seleccioná un curso práctico para ver los horarios</option>
 									</select>
 									<div id="horario-practico-status" class="form-text" role="status" aria-live="polite"></div>
+									<div id="otras-reservas" class="alert alert-warning mt-2 d-none" role="status">
+										<p>Ya tiene una reserva confirmada en otro curso práctico:</p>
+										<ul id="otras-reservas-lista"></ul>
+										<label><input type="checkbox" name="confirmar_cambio_reserva" id="confirmar-cambio-reserva"> Confirmo el cambio y la cancelación de la reserva anterior.</label>
+									</div>
 								</td>
 							</tr>
 
@@ -363,6 +368,9 @@ session_start();
 		const slotRow = document.getElementById('horario-practico-row');
 		const slotSelect = document.getElementById('horario_id');
 		const status = document.getElementById('horario-practico-status');
+		const otherReservations = document.getElementById('otras-reservas');
+		const otherReservationsList = document.getElementById('otras-reservas-lista');
+		const confirmChange = document.getElementById('confirmar-cambio-reserva');
 		let practicalCourseSelected = false;
 		let loadingSlots = false;
 		let slotRequestId = 0;
@@ -371,7 +379,8 @@ session_start();
 			const requestId = ++slotRequestId;
 			const option = courseSelect.options[courseSelect.selectedIndex];
 			const courseId = option ? Number(option.dataset.courseId) : 0;
-			practicalCourseSelected = option?.dataset.courseFormat === 'practico' && courseId > 0;
+			practicalCourseSelected = form.elements.marca.value === 'maygas'
+				&& option?.dataset.courseFormat === 'practico' && courseId > 0;
 			courseIdInput.value = String(courseId || 0);
 			slotRow.classList.toggle('d-none', !practicalCourseSelected);
 			slotSelect.required = practicalCourseSelected;
@@ -381,6 +390,11 @@ session_start();
 				''
 			));
 			status.textContent = '';
+			otherReservations.classList.add('d-none');
+			otherReservationsList.replaceChildren();
+			confirmChange.checked = false;
+			confirmChange.required = false;
+			confirmChange.value = '';
 
 			if (!practicalCourseSelected) {
 				loadingSlots = false;
@@ -403,6 +417,17 @@ session_start();
 				}
 				if (!response.ok) {
 					throw new Error(payload.error || 'No se pudieron cargar los horarios.');
+				}
+
+				if (payload.otras_reservas.length > 0) {
+					for (const reservation of payload.otras_reservas) {
+						const item = document.createElement('li');
+						item.textContent = `Curso ${reservation.nombre_curso_maygas}, ${reservation.fecha_curso}, ${reservation.maygas_espacio_nombre}, ${reservation.maygas_espacio_direccion || ''}, ${String(reservation.horario_inicio).slice(0, 5)} a ${String(reservation.horario_fin).slice(0, 5)}`;
+						otherReservationsList.appendChild(item);
+					}
+					confirmChange.value = payload.confirmacion_cambio;
+					confirmChange.required = true;
+					otherReservations.classList.remove('d-none');
 				}
 
 				slotSelect.replaceChildren(new Option('Seleccioná un horario', ''));

@@ -50,6 +50,73 @@ function maygas_csrf_valido($token): bool
         && hash_equals($_SESSION['curso_practico_csrf'], $token);
 }
 
+function maygas_agregar_espera_general(mysqli $conn, int $installerId, int $dni): bool
+{
+    if ($installerId < 1 || $dni < 1 || $dni > 2147483647) {
+        throw new InvalidArgumentException('El instalador o su DNI no son válidos.');
+    }
+
+    $stmt = $conn->prepare(
+        'INSERT INTO maygas_lista_espera_general (lista_espera_instalador_id, lista_espera_instalador_dni)
+         VALUES (?, ?)'
+    );
+    if (!$stmt) {
+        throw new RuntimeException('No se pudo preparar el ingreso a la lista de espera: ' . $conn->error);
+    }
+    try {
+        $stmt->bind_param('ii', $installerId, $dni);
+        if (!$stmt->execute()) {
+            if ($stmt->errno === 1062) {
+                return false;
+            }
+            throw new RuntimeException('No se pudo registrar la lista de espera: ' . $stmt->error);
+        }
+        return true;
+    } catch (mysqli_sql_exception $exception) {
+        if ($exception->getCode() === 1062) {
+            return false;
+        }
+        throw $exception;
+    } finally {
+        $stmt->close();
+    }
+}
+
+function curso_crear_confirmacion_eliminar(int $courseId, int $inscriptos): string
+{
+    if ($courseId < 1 || $inscriptos < 0) {
+        throw new InvalidArgumentException('Los datos de confirmación no son válidos.');
+    }
+    if (!isset($_SESSION['curso_eliminar_confirmaciones'])) {
+        $_SESSION['curso_eliminar_confirmaciones'] = [];
+    }
+    if (!is_array($_SESSION['curso_eliminar_confirmaciones'])) {
+        throw new RuntimeException('No se pudieron guardar las confirmaciones de eliminación.');
+    }
+    $confirmaciones = &$_SESSION['curso_eliminar_confirmaciones'];
+    if (count($confirmaciones) >= 20) {
+        $confirmaciones = array_slice($confirmaciones, -19, null, true);
+    }
+    $token = bin2hex(random_bytes(32));
+    $confirmaciones[$token] = ['curso_id' => $courseId, 'inscriptos' => $inscriptos];
+    return $token;
+}
+
+function curso_consumir_confirmacion_eliminar($token, int $courseId, int $inscriptos): bool
+{
+    if (!is_string($token) || !is_array($_SESSION['curso_eliminar_confirmaciones'] ?? null)) {
+        return false;
+    }
+    $confirmacion = $_SESSION['curso_eliminar_confirmaciones'][$token] ?? null;
+    if (!is_array($confirmacion)
+        || ($confirmacion['curso_id'] ?? null) !== $courseId
+        || ($confirmacion['inscriptos'] ?? null) !== $inscriptos) {
+        return false;
+    }
+    unset($_SESSION['curso_eliminar_confirmaciones'][$token]);
+    return true;
+}
+
 /* ---------------------------------------------------------------------
  * Lectura de datos
  * ------------------------------------------------------------------- */
@@ -163,15 +230,17 @@ function maygas_listar_horarios_curso(mysqli $conn, int $courseId): array
     return $slots;
 }
 
-/** Agrega nuevas bandas a un curso práctico si todavía no tiene inscriptos. */
+/** Agrega una banda o reactiva una banda previamente desactivada. */
 function maygas_guardar_nueva_franja_curso_practico(mysqli $conn, int $courseId, int $spaceId, array $slot): void
 {
     $lookup = $conn->prepare(
-        'SELECT horario_id, activo
-         FROM maygas_horarios
-         WHERE horario_curso_id = ? AND horario_espacio_id = ? AND horario_inicio = ?
+        "SELECT h.horario_id, h.activo,
+                EXISTS (SELECT 1 FROM maygas_reservas_practico r
+                        WHERE r.reserva_horario_id = h.horario_id AND r.resrva_estado = 'confirmada') AS tiene_reservas
+         FROM maygas_horarios h
+         WHERE h.horario_curso_id = ? AND h.horario_espacio_id = ? AND h.horario_inicio = ?
          LIMIT 1
-         FOR UPDATE'
+         FOR UPDATE"
     );
     if (!$lookup) {
         throw new RuntimeException('No se pudieron verificar las bandas existentes: ' . $conn->error);
@@ -197,6 +266,10 @@ function maygas_guardar_nueva_franja_curso_practico(mysqli $conn, int $courseId,
     }
 
     if ($existing) {
+        if ((int) $existing['tiene_reservas'] > 0) {
+            throw new InvalidArgumentException('No se puede reactivar una banda con reservas confirmadas.');
+        }
+
         $restore = $conn->prepare(
             'UPDATE maygas_horarios
              SET horario_fin = ?, horario_cupo = ?, activo = 1
@@ -235,7 +308,8 @@ function maygas_guardar_nueva_franja_curso_practico(mysqli $conn, int $courseId,
     $insert->close();
 }
 
-function maygas_agregar_franjas_curso_practico(mysqli $conn, int $courseId, int $spaceId, array $slots): void
+/** Si $transaccionPropia es false, el llamador debe confirmar o revertir la transacción. */
+function maygas_agregar_franjas_curso_practico(mysqli $conn, int $courseId, int $spaceId, array $slots, bool $transaccionPropia = true): void
 {
     $starts = [];
     $ends = [];
@@ -246,7 +320,8 @@ function maygas_agregar_franjas_curso_practico(mysqli $conn, int $courseId, int 
         }
         $starts[] = $slot['inicio'] ?? null;
         $ends[] = $slot['fin'] ?? null;
-        $capacities[] = $slot['cupo'] ?? null;
+        $capacity = $slot['cupo'] ?? null;
+        $capacities[] = is_int($capacity) ? (string) $capacity : $capacity;
     }
 
     [$validatedSlots, $error] = maygas_validar_franjas($starts, $ends, $capacities);
@@ -262,16 +337,12 @@ function maygas_agregar_franjas_curso_practico(mysqli $conn, int $courseId, int 
         $seenStarts[$slot['inicio']] = true;
     }
 
-    if (!$conn->begin_transaction()) {
+    if ($transaccionPropia && !$conn->begin_transaction()) {
         throw new RuntimeException('No se pudo iniciar el guardado de las bandas.');
     }
 
     try {
         maygas_bloquear_curso_practico($conn, $courseId);
-
-        if (maygas_contar_inscriptos_curso_practico($conn, $courseId) > 0) {
-            throw new InvalidArgumentException('El curso ya tiene inscriptos o personas en lista de espera. No se pueden agregar bandas.');
-        }
 
         $stmt = $conn->prepare(
             'SELECT maygas_espacio_id
@@ -305,11 +376,13 @@ function maygas_agregar_franjas_curso_practico(mysqli $conn, int $courseId, int 
             maygas_guardar_nueva_franja_curso_practico($conn, $courseId, $spaceId, $slot);
         }
 
-        if (!$conn->commit()) {
+        if ($transaccionPropia && !$conn->commit()) {
             throw new RuntimeException('No se pudieron confirmar las nuevas bandas.');
         }
     } catch (Throwable $e) {
-        $conn->rollback();
+        if ($transaccionPropia) {
+            $conn->rollback();
+        }
         throw $e;
     }
 }
@@ -444,6 +517,310 @@ function curso_contar_inscriptos(mysqli $conn, array $course): int
     return (int) $row['total'];
 }
 
+function curso_obtener_estado(mysqli $conn, int $courseId): int
+{
+    $stmt = $conn->prepare('SELECT curso_activo FROM fusiogas_cursos WHERE id_curso = ?');
+    if (!$stmt) {
+        throw new RuntimeException('No se pudo preparar la consulta del estado del curso: ' . $conn->error);
+    }
+    $stmt->bind_param('i', $courseId);
+    if (!$stmt->execute()) {
+        $message = $stmt->error;
+        $stmt->close();
+        throw new RuntimeException('No se pudo consultar el estado del curso: ' . $message);
+    }
+    $result = $stmt->get_result();
+    if (!$result) {
+        $message = $stmt->error;
+        $stmt->close();
+        throw new RuntimeException('No se pudo leer el estado del curso: ' . $message);
+    }
+    $course = $result->fetch_assoc();
+    $stmt->close();
+    if (!$course) {
+        throw new InvalidArgumentException('No se encontró el curso indicado.');
+    }
+    if (!in_array($course['curso_activo'], [0, 1, '0', '1'], true)) {
+        throw new RuntimeException('El estado del curso no es válido.');
+    }
+    return (int) $course['curso_activo'];
+}
+
+function curso_establecer_estado(mysqli $conn, int $courseId, int $estado): void
+{
+    if ($courseId < 1 || !in_array($estado, [0, 1], true)) {
+        throw new InvalidArgumentException('El curso o el estado indicado no es válido.');
+    }
+    if (!$conn->begin_transaction()) {
+        throw new RuntimeException('No se pudo iniciar el cambio de estado del curso.');
+    }
+    try {
+        $stmt = $conn->prepare('SELECT id_curso FROM fusiogas_cursos WHERE id_curso = ? FOR UPDATE');
+        if (!$stmt) {
+            throw new RuntimeException('No se pudo consultar el curso: ' . $conn->error);
+        }
+        $stmt->bind_param('i', $courseId);
+        if (!$stmt->execute()) {
+            $message = $stmt->error;
+            $stmt->close();
+            throw new RuntimeException('No se pudo consultar el curso: ' . $message);
+        }
+        $result = $stmt->get_result();
+        if (!$result) {
+            $message = $stmt->error;
+            $stmt->close();
+            throw new RuntimeException('No se pudo leer el curso: ' . $message);
+        }
+        $course = $result->fetch_assoc();
+        $stmt->close();
+        if (!$course) {
+            throw new InvalidArgumentException('No se encontró el curso indicado.');
+        }
+
+        $stmt = $conn->prepare('UPDATE fusiogas_cursos SET curso_activo = ? WHERE id_curso = ?');
+        if (!$stmt) {
+            throw new RuntimeException('No se pudo preparar el cambio de estado: ' . $conn->error);
+        }
+        $stmt->bind_param('ii', $estado, $courseId);
+        if (!$stmt->execute()) {
+            $message = $stmt->error;
+            $stmt->close();
+            throw new RuntimeException('No se pudo cambiar el estado del curso: ' . $message);
+        }
+        $stmt->close();
+        if (!$conn->commit()) {
+            throw new RuntimeException('No se pudo confirmar el cambio de estado del curso.');
+        }
+    } catch (Throwable $exception) {
+        $conn->rollback();
+        throw $exception;
+    }
+}
+
+function curso_eliminar_confirmado(mysqli $conn, int $courseId, int $inscriptosConfirmados): string
+{
+    if ($courseId < 1 || $inscriptosConfirmados < 0) {
+        throw new InvalidArgumentException('Los datos de confirmación no son válidos.');
+    }
+    if (!$conn->begin_transaction()) {
+        throw new RuntimeException('No se pudo iniciar la eliminación del curso.');
+    }
+
+    try {
+        $stmt = $conn->prepare(
+            'SELECT id_curso, nombre_curso, nombre_curso_maygas, curso_marca, curso_formato
+             FROM fusiogas_cursos WHERE id_curso = ? FOR UPDATE'
+        );
+        if (!$stmt) {
+            throw new RuntimeException('No se pudo consultar el curso: ' . $conn->error);
+        }
+        $stmt->bind_param('i', $courseId);
+        if (!$stmt->execute()) {
+            $message = $stmt->error;
+            $stmt->close();
+            throw new RuntimeException('No se pudo consultar el curso: ' . $message);
+        }
+        $result = $stmt->get_result();
+        if (!$result) {
+            $message = $stmt->error;
+            $stmt->close();
+            throw new RuntimeException('No se pudo leer el curso: ' . $message);
+        }
+        $course = $result->fetch_assoc();
+        $stmt->close();
+        if (!$course) {
+            throw new InvalidArgumentException('No se encontró el curso indicado.');
+        }
+        if (curso_contar_inscriptos($conn, $course) !== $inscriptosConfirmados) {
+            throw new InvalidArgumentException('La cantidad de inscriptos cambió. Revisá la advertencia y confirmá nuevamente.');
+        }
+
+        $stmt = $conn->prepare(
+            "SELECT CONSTRAINT_NAME FROM information_schema.REFERENTIAL_CONSTRAINTS
+             WHERE UNIQUE_CONSTRAINT_SCHEMA = DATABASE()
+               AND REFERENCED_TABLE_NAME = 'fusiogas_cursos'
+               AND DELETE_RULE = 'CASCADE'
+             LIMIT 1"
+        );
+        if (!$stmt) {
+            throw new RuntimeException('No se pudieron verificar las relaciones del curso: ' . $conn->error);
+        }
+        if (!$stmt->execute()) {
+            $message = $stmt->error;
+            $stmt->close();
+            throw new RuntimeException('No se pudieron verificar las relaciones del curso: ' . $message);
+        }
+        $result = $stmt->get_result();
+        if (!$result) {
+            $message = $stmt->error;
+            $stmt->close();
+            throw new RuntimeException('No se pudieron leer las relaciones del curso: ' . $message);
+        }
+        $cascade = $result->fetch_assoc();
+        $stmt->close();
+        if ($cascade) {
+            throw new InvalidArgumentException('No se puede borrar el curso porque hay relaciones que eliminarían registros asociados.');
+        }
+
+        $stmt = $conn->prepare('DELETE FROM fusiogas_cursos WHERE id_curso = ?');
+        if (!$stmt) {
+            throw new RuntimeException('No se pudo preparar la eliminación del curso: ' . $conn->error);
+        }
+        $stmt->bind_param('i', $courseId);
+        if (!$stmt->execute()) {
+            $message = $stmt->error;
+            $stmt->close();
+            throw new RuntimeException('No se pudo eliminar el curso: ' . $message);
+        }
+        $deleted = $stmt->affected_rows;
+        $stmt->close();
+        if ($deleted !== 1) {
+            throw new RuntimeException('No se pudo confirmar la eliminación del curso.');
+        }
+        if (!$conn->commit()) {
+            throw new RuntimeException('No se pudo confirmar la eliminación del curso.');
+        }
+        return (string) $course['curso_marca'];
+    } catch (Throwable $exception) {
+        $conn->rollback();
+        throw $exception;
+    }
+}
+
+function curso_guardar_cambios(mysqli $conn, int $courseId, array $data): string
+{
+    $promotor = $data['promotor_curso'] ?? null;
+    $provincia = $data['provincia_curso'] ?? null;
+    $fechaCurso = $data['fecha_curso'] ?? null;
+    $auditorio = $data['auditorio_curso'] ?? null;
+    $tipoCurso = $data['curso_tipo'] ?? null;
+    $formatoCurso = $data['curso_formato'] ?? null;
+    $hayDatosGenerales = array_key_exists('promotor_curso', $data)
+        || array_key_exists('provincia_curso', $data)
+        || array_key_exists('auditorio_curso', $data)
+        || array_key_exists('curso_tipo', $data)
+        || array_key_exists('curso_formato', $data);
+
+    if (!$conn->begin_transaction()) {
+        throw new RuntimeException('No se pudo iniciar la actualización del curso.');
+    }
+
+    try {
+        $stmt = $conn->prepare(
+            "SELECT id_curso, nombre_curso, nombre_curso_maygas, curso_marca, curso_formato,
+                    promotor_curso, provincia_curso, auditorio_curso, curso_tipo,
+                    DATE_FORMAT(fecha_curso, '%d-%m-%Y') AS fecha_curso
+             FROM fusiogas_cursos
+             WHERE id_curso = ?
+             LIMIT 1
+             FOR UPDATE"
+        );
+        if (!$stmt) {
+            throw new RuntimeException('No se pudo consultar el curso: ' . $conn->error);
+        }
+        $stmt->bind_param('i', $courseId);
+        if (!$stmt->execute()) {
+            $message = $stmt->error;
+            $stmt->close();
+            throw new RuntimeException('No se pudo consultar el curso: ' . $message);
+        }
+        $result = $stmt->get_result();
+        $course = $result ? $result->fetch_assoc() : null;
+        $stmt->close();
+        if (!$course) {
+            throw new InvalidArgumentException('No se encontró el curso indicado.');
+        }
+
+        if (curso_contar_inscriptos($conn, $course) > 0 && $hayDatosGenerales) {
+            throw new InvalidArgumentException('No se modificó el curso: los datos generales solo se pueden actualizar cuando no hay inscriptos.');
+        }
+
+        if ($hayDatosGenerales) {
+            if (
+                !is_string($promotor)
+                || !is_string($provincia)
+                || !is_string($fechaCurso)
+                || !is_string($auditorio)
+                || !is_string($tipoCurso)
+                || ($formatoCurso !== null && !is_string($formatoCurso))
+            ) {
+                throw new InvalidArgumentException('Revisá los datos del curso e intentá nuevamente.');
+            }
+
+            $fechaCurso = trim($fechaCurso);
+            $date = DateTimeImmutable::createFromFormat('!d-m-Y', $fechaCurso);
+            $dateErrors = DateTimeImmutable::getLastErrors();
+            if (
+                $date === false
+                || $date->format('d-m-Y') !== $fechaCurso
+                || ($dateErrors !== false && ($dateErrors['warning_count'] > 0 || $dateErrors['error_count'] > 0))
+            ) {
+                throw new InvalidArgumentException('Ingresá una fecha válida con formato día-mes-año.');
+            }
+
+            $hayCambios = $promotor !== (string) $course['promotor_curso']
+                || $provincia !== (string) $course['provincia_curso']
+                || $fechaCurso !== (string) $course['fecha_curso']
+                || $auditorio !== (string) $course['auditorio_curso']
+                || $tipoCurso !== (string) $course['curso_tipo']
+                || ($formatoCurso !== null && $formatoCurso !== (string) $course['curso_formato']);
+            if ($hayCambios) {
+                $sql = 'UPDATE fusiogas_cursos
+                        SET promotor_curso = ?, provincia_curso = ?,
+                            fecha_curso = STR_TO_DATE(?, \'%d-%m-%Y\'),
+                            auditorio_curso = ?, curso_tipo = ?';
+                if ($formatoCurso !== null) {
+                    $sql .= ', curso_formato = ?';
+                }
+                $sql .= ' WHERE id_curso = ?';
+                $stmt = $conn->prepare($sql);
+                if (!$stmt) {
+                    throw new RuntimeException('No se pudo preparar la actualización del curso: ' . $conn->error);
+                }
+
+                if ($formatoCurso !== null) {
+                    $stmt->bind_param('ssssssi', $promotor, $provincia, $fechaCurso, $auditorio, $tipoCurso, $formatoCurso, $courseId);
+                } else {
+                    $stmt->bind_param('sssssi', $promotor, $provincia, $fechaCurso, $auditorio, $tipoCurso, $courseId);
+                }
+                if (!$stmt->execute()) {
+                    $message = $stmt->error;
+                    $stmt->close();
+                    throw new RuntimeException('No se pudo actualizar el curso: ' . $message);
+                }
+                $stmt->close();
+            }
+        }
+
+        if (isset($data['agregar_bandas'])) {
+            if ($data['agregar_bandas'] !== '1' || !maygas_csrf_valido($data['csrf_bandas'] ?? null)) {
+                throw new InvalidArgumentException('La sesión del formulario de bandas venció. Actualizá la página e intentá nuevamente.');
+            }
+            $spaceId = filter_var($data['espacio_id'] ?? '', FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            [$slots, $error] = maygas_validar_franjas(
+                $data['horario_inicio'] ?? null,
+                $data['horario_fin'] ?? null,
+                $data['horario_cupo'] ?? null
+            );
+            if ($error !== '') {
+                throw new InvalidArgumentException($error);
+            }
+            if ($spaceId === false) {
+                throw new InvalidArgumentException('Seleccioná un espacio válido para las nuevas bandas.');
+            }
+            maygas_agregar_franjas_curso_practico($conn, $courseId, (int) $spaceId, $slots, false);
+        }
+
+        if (!$conn->commit()) {
+            throw new RuntimeException('No se pudo confirmar la actualización del curso.');
+        }
+        return (string) $course['curso_marca'];
+    } catch (Throwable $exception) {
+        $conn->rollback();
+        throw $exception;
+    }
+}
+
 /** Devuelve horarios activos con cupo disponible, incluyendo la reserva actual del instalador. */
 function maygas_listar_horarios_disponibles(mysqli $conn, int $courseId, int $dni): array
 {
@@ -546,6 +923,105 @@ function maygas_listar_reservas_instalador(mysqli $conn, int $dni, ?int $courseI
     return $reservations;
 }
 
+function maygas_bloquear_inscripciones_instalador(mysqli $conn, int $dni): void
+{
+    // El bloqueo se mantiene hasta cerrar la conexión, después del commit o rollback.
+    $stmt = $conn->prepare(
+        "SELECT CASE
+             WHEN IS_USED_LOCK(CONCAT('maygas_practico:', LEFT(SHA2(DATABASE(), 256), 20), ':', ?)) = CONNECTION_ID()
+             THEN 1
+             ELSE GET_LOCK(CONCAT('maygas_practico:', LEFT(SHA2(DATABASE(), 256), 20), ':', ?), 5)
+         END AS obtenido"
+    );
+    if (!$stmt) {
+        throw new RuntimeException('No se pudo preparar el bloqueo de la inscripción: ' . $conn->error);
+    }
+    $stmt->bind_param('ii', $dni, $dni);
+    if (!$stmt->execute()) {
+        $message = $stmt->error;
+        $stmt->close();
+        throw new RuntimeException('No se pudo bloquear la inscripción: ' . $message);
+    }
+    $result = $stmt->get_result();
+    $row = $result ? $result->fetch_assoc() : null;
+    $stmt->close();
+    if (!$row || (int) $row['obtenido'] !== 1) {
+        throw new RuntimeException('No se pudo obtener el bloqueo de la inscripción. Intentá nuevamente.');
+    }
+}
+
+function maygas_reservas_otros_practicos(mysqli $conn, int $dni, int $courseId, bool $bloquear = false, bool $exigirDestinoPendiente = true): array
+{
+    $sql = "SELECT r.reserva_id, h.horario_curso_id, c.nombre_curso_maygas,
+                   DATE_FORMAT(c.fecha_curso, '%d/%m/%Y') AS fecha_curso,
+                   h.horario_inicio, h.horario_fin,
+                   e.maygas_espacio_nombre, e.maygas_espacio_direccion
+            FROM maygas_reservas_practico r
+            INNER JOIN maygas_horarios h ON h.horario_id = r.reserva_horario_id
+            INNER JOIN fusiogas_cursos c ON c.id_curso = h.horario_curso_id
+            INNER JOIN maygas_espacios e ON e.maygas_espacio_id = h.horario_espacio_id
+            WHERE r.reserva_instalador_dni = ? AND r.resrva_estado = 'confirmada'
+              AND c.curso_marca = 'maygas' AND c.curso_formato = 'practico'
+              AND c.fecha_curso >= CURDATE() AND h.horario_curso_id <> ?";
+    if ($exigirDestinoPendiente) {
+        $sql .= " AND EXISTS (SELECT 1 FROM fusiogas_cursos destino
+                              WHERE destino.id_curso = ? AND destino.fecha_curso >= CURDATE())";
+    }
+    $sql .= ' ORDER BY r.reserva_id';
+    if ($bloquear) {
+        $sql .= ' FOR UPDATE';
+    }
+    $stmt = $conn->prepare($sql);
+    if (!$stmt) {
+        throw new RuntimeException('No se pudo preparar la consulta de reservas existentes: ' . $conn->error);
+    }
+    if ($exigirDestinoPendiente) {
+        $stmt->bind_param('iii', $dni, $courseId, $courseId);
+    } else {
+        $stmt->bind_param('ii', $dni, $courseId);
+    }
+    if (!$stmt->execute()) {
+        $message = $stmt->error;
+        $stmt->close();
+        throw new RuntimeException('No se pudieron consultar las reservas existentes: ' . $message);
+    }
+    $result = $stmt->get_result();
+    if (!$result) {
+        $message = $stmt->error;
+        $stmt->close();
+        throw new RuntimeException('No se pudieron leer las reservas existentes: ' . $message);
+    }
+    $reservations = $result->fetch_all(MYSQLI_ASSOC);
+    $stmt->close();
+    return $reservations;
+}
+
+function maygas_token_cambio_reserva(array $reservations, int $courseId): string
+{
+    usort($reservations, static function (array $a, array $b): int {
+        return (int) $a['reserva_id'] <=> (int) $b['reserva_id'];
+    });
+    $snapshot = json_encode($reservations, JSON_INVALID_UTF8_SUBSTITUTE);
+    if ($snapshot === false) {
+        throw new RuntimeException('No se pudo preparar la confirmación de las reservas.');
+    }
+    return hash('sha256', $courseId . ':' . $snapshot);
+}
+
+class MaygasConfirmacionCambioReserva extends InvalidArgumentException
+{
+}
+
+function maygas_comprobar_cambio_reserva(mysqli $conn, int $dni, int $courseId, ?string $confirmacion): array
+{
+    $reservations = maygas_reservas_otros_practicos($conn, $dni, $courseId, true);
+    if ($reservations !== [] && (!is_string($confirmacion)
+        || !hash_equals(maygas_token_cambio_reserva($reservations, $courseId), $confirmacion))) {
+        throw new MaygasConfirmacionCambioReserva('Ya hay una reserva en otro curso práctico. Revisá sus datos y confirmá el cambio.');
+    }
+    return $reservations;
+}
+
 /**
  * Sincroniza el curso MAYGAS y su reserva dentro de la transacción del llamador.
  * La fila del horario se bloquea para que dos cambios simultáneos no excedan el cupo.
@@ -558,7 +1034,8 @@ function maygas_sincronizar_reserva(
     string $courseCode,
     ?int $slotId,
     ?string $expectedStart = null,
-    ?string $expectedEnd = null
+    ?string $expectedEnd = null,
+    ?string $confirmacionCambio = null
 ): void {
     $stmt = $conn->prepare(
         'SELECT maygas_curso, maygas_fecha_curso
@@ -644,6 +1121,12 @@ function maygas_sincronizar_reserva(
         if ($slotId === null) {
             throw new InvalidArgumentException('Seleccioná un horario para el curso práctico MAYGAS.');
         }
+
+        maygas_bloquear_inscripciones_instalador($conn, $dni);
+        $otherReservations = maygas_comprobar_cambio_reserva($conn, $dni, $courseId, $confirmacionCambio);
+        $previousCourseIds = array_map(static function (array $reservation): int {
+            return (int) $reservation['horario_curso_id'];
+        }, $otherReservations);
 
         $stmt = $conn->prepare(
             'SELECT horario_cupo, horario_inicio, horario_fin

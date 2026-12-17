@@ -19,6 +19,7 @@ require_once __DIR__ . '/../admin/php/maygas_qr.php';
 
 $course = null;
 $slots = [];
+$otherReservations = [];
 $availabilityLoaded = false;
 $errorMessage = trim((string) ($_SESSION['qr_practico_error'] ?? ''));
 unset($_SESSION['qr_practico_error']);
@@ -34,6 +35,7 @@ try {
         (int) $course['id_curso'],
         (int) $pending['dni']
     );
+    $otherReservations = maygas_reservas_otros_practicos($conn, (int) $pending['dni'], (int) $course['id_curso']);
     $availabilityLoaded = true;
 } catch (InvalidArgumentException $exception) {
     $errorMessage = $exception->getMessage();
@@ -92,6 +94,23 @@ $conn->close();
                     <div class="alert alert-danger" role="alert"><?= $escape($errorMessage) ?></div>
                 <?php endif; ?>
 
+                <?php if ($otherReservations !== []): ?>
+                    <div class="alert alert-warning" role="status">
+                        <p>Ya tenés una reserva confirmada en otro curso práctico:</p>
+                        <ul>
+                            <?php foreach ($otherReservations as $reservation): ?>
+                                <li>Curso <?= $escape($reservation['nombre_curso_maygas']) ?>,
+                                    <?= $escape($reservation['fecha_curso']) ?>,
+                                    <?= $escape($reservation['maygas_espacio_nombre']) ?>,
+                                    <?= $escape($reservation['maygas_espacio_direccion']) ?>,
+                                    <?= $escape(substr((string) $reservation['horario_inicio'], 0, 5)) ?>
+                                    a <?= $escape(substr((string) $reservation['horario_fin'], 0, 5)) ?></li>
+                            <?php endforeach; ?>
+                        </ul>
+                        <p class="mb-0">Si confirmás otro curso, se cancelará la reserva anterior.</p>
+                    </div>
+                <?php endif; ?>
+
                 <?php if ($currentReservations !== []): ?>
                     <div class="alert alert-info" role="status">
                         <p class="mb-1">Ya tenés una reserva confirmada en este curso:</p>
@@ -119,6 +138,13 @@ $conn->close();
                         <input type="hidden" name="csrf_token" value="<?= $escape($csrfToken) ?>">
                         <input type="hidden" name="horario_inicio_esperado" value="">
                         <input type="hidden" name="horario_fin_esperado" value="">
+                        <?php if ($otherReservations !== []): ?>
+                            <label class="d-block mb-3">
+                                <input type="checkbox" name="confirmar_cambio_reserva"
+                                       value="<?= $escape(maygas_token_cambio_reserva($otherReservations, (int) $course['id_curso'])) ?>" required>
+                                Confirmo el cambio y la cancelación de mi reserva anterior.
+                            </label>
+                        <?php endif; ?>
                         <fieldset>
                             <legend class="h5 mb-3">Bandas disponibles</legend>
                             <p class="text-body-secondary">Los cupos se vuelven a verificar al confirmar.</p>

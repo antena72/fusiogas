@@ -41,6 +41,7 @@
 					<li><a href='<?= $path ?>/fusiogas/admin/curso_nuevo.php'>Alta nuevo curso</a></li>
 					<li><a href='<?= $path ?>/fusiogas/admin/cursos_listado.php?tipo=fusiogas'>Cursos Fusiogas</a></li>
 					<li><a href='<?= $path ?>/fusiogas/admin/cursos_listado.php?tipo=maygas'>Cursos Maygas</a></li>
+					<li><a href='<?= $path ?>/fusiogas/admin/inscriptos_lista_espera.php'>Lista de espera Maygas</a></li>
 					<li><a href='<?= $path ?>/fusiogas/admin/cursos_listado.php?tipo=todos'>Todos los cursos</a></li>
 					<li><a href='<?= $path ?>/fusiogas/admin/cursos_listado.php?tipo=virtual'>Cursos virtuales</a></li>
 					<li><a href='<?= $path ?>/fusiogas/admin/cursos_listado.php?tipo=presencial'>Cursos presenciales</a></li>

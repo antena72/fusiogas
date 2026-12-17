@@ -2,6 +2,50 @@
 ob_start();
 include_once 'inc_login_tope.php';
 
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['accion_estado'])) {
+	include('datos.php');
+	require_once __DIR__ . '/php/maygas.php';
+
+	$courseId = filter_var($_POST['id_curso'] ?? '', FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+	if ($courseId === false) {
+		http_response_code(400);
+		ob_end_clean();
+		exit('El curso indicado no es válido.');
+	}
+
+	try {
+		if (!maygas_csrf_valido($_POST['csrf_token'] ?? null)) {
+			throw new InvalidArgumentException('La sesión del formulario venció. Actualizá la página e intentá nuevamente.');
+		}
+		$estado = $_POST['curso_activo'] ?? null;
+		if ($_POST['accion_estado'] !== 'actualizar' || !in_array($estado, ['0', '1'], true)) {
+			throw new InvalidArgumentException('El estado indicado no es válido.');
+		}
+		curso_establecer_estado($conn, (int) $courseId, (int) $estado);
+		$_SESSION['curso_estado_flash'] = [
+			'type' => 'success',
+			'message' => $estado === '1'
+				? 'El curso está activo.'
+				: 'El curso está inactivo. Los alumnos que ya estaban inscriptos siguen inscriptos en este curso.',
+		];
+	} catch (InvalidArgumentException $exception) {
+		$_SESSION['curso_estado_flash'] = [
+			'type' => 'danger',
+			'message' => $exception->getMessage(),
+		];
+	} catch (mysqli_sql_exception | RuntimeException $exception) {
+		maygas_log($exception->getMessage());
+		$_SESSION['curso_estado_flash'] = [
+			'type' => 'danger',
+			'message' => 'No se pudo cambiar el estado del curso. Intentá nuevamente.',
+		];
+	}
+
+	ob_end_clean();
+	header('Location: curso_actualizar.php?id_curso=' . (int) $courseId);
+	exit;
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['accion_banda'])) {
 	include('datos.php');
 	require_once __DIR__ . '/php/maygas.php';
@@ -122,26 +166,36 @@ WHERE id_curso = $id_curso ";
 		unset($_SESSION['curso_bandas_flash']);
 		$flashFecha = $_SESSION['curso_fecha_flash'] ?? '';
 		unset($_SESSION['curso_fecha_flash']);
+		$flashEstado = $_SESSION['curso_estado_flash'] ?? null;
+		unset($_SESSION['curso_estado_flash']);
+		$estadoCurso = null;
+		$errorEstado = '';
+		$csrfEstado = '';
 		$csrfBandas = '';
+		try {
+			$estadoCurso = curso_obtener_estado($conn, (int) $row['id_curso']);
+			$csrfEstado = maygas_csrf_token();
+		} catch (mysqli_sql_exception | RuntimeException | InvalidArgumentException $e) {
+			maygas_log($e->getMessage());
+			$errorEstado = 'No se pudo cargar el estado del curso. Verificá que la base de datos tenga la columna curso_activo.';
+		}
 		try {
 			$inscriptosCurso = curso_contar_inscriptos($conn, $row);
 		} catch (mysqli_sql_exception | RuntimeException | InvalidArgumentException $e) {
 			maygas_log($e->getMessage());
-			$errorConteoInscriptos = 'No se pudo verificar si el curso tiene inscriptos; la fecha queda bloqueada.';
+			$errorConteoInscriptos = 'No se pudo verificar si el curso tiene inscriptos; la edición de datos generales y bandas existentes queda bloqueada.';
 		}
+		$camposBloqueados = $inscriptosCurso === null || $inscriptosCurso > 0;
+		$disabledAttr = $camposBloqueados ? 'disabled' : '';
 		if ($esMaygasPractico) {
-			if ($inscriptosCurso !== null) {
-				try {
-					$bandasHorarias = maygas_listar_horarios_curso($conn, (int) $row['id_curso']);
-					$espaciosMaygas = maygas_listar_espacios($conn);
-					$csrfBandas = maygas_csrf_token();
-					$bandasOk = true;
-				} catch (mysqli_sql_exception | RuntimeException | InvalidArgumentException $e) {
-					maygas_log($e->getMessage());
-					$errorBandas = 'No se pudieron cargar las bandas; la edición queda bloqueada.';
-				}
-			} else {
-				$errorBandas = $errorConteoInscriptos;
+			try {
+				$bandasHorarias = maygas_listar_horarios_curso($conn, (int) $row['id_curso']);
+				$espaciosMaygas = maygas_listar_espacios($conn);
+				$csrfBandas = maygas_csrf_token();
+				$bandasOk = true;
+			} catch (mysqli_sql_exception | RuntimeException | InvalidArgumentException $e) {
+				maygas_log($e->getMessage());
+				$errorBandas = 'No se pudieron cargar las bandas; la edición queda bloqueada.';
 			}
 		}
 	?>
@@ -151,6 +205,40 @@ WHERE id_curso = $id_curso ";
 				<div class="col-12 p-3">
 
 					<h3 class="my-3">Editar curso</h3>
+
+					<?php if (is_array($flashEstado)): ?>
+						<?php $tipoEstado = ($flashEstado['type'] ?? '') === 'success' ? 'success' : 'danger'; ?>
+						<div class="alert alert-<?= $tipoEstado ?>" role="<?= $tipoEstado === 'danger' ? 'alert' : 'status' ?>">
+							<?= htmlspecialchars((string) ($flashEstado['message'] ?? ''), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>
+						</div>
+					<?php endif; ?>
+
+					<?php if ($estadoCurso !== null): ?>
+						<form id="form-estado-curso" class="mb-3" action="curso_actualizar.php?id_curso=<?= (int) $row['id_curso'] ?>" method="post">
+							<input type="hidden" name="id_curso" value="<?= (int) $row['id_curso'] ?>">
+							<input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfEstado, ENT_QUOTES, 'UTF-8') ?>">
+							<input type="hidden" name="accion_estado" value="actualizar">
+							<span class="me-2">Estado del curso:</span>
+							<button class="btn <?= $estadoCurso === 1 ? 'btn-success' : 'btn-secondary' ?>" type="submit"
+								name="curso_activo" value="<?= $estadoCurso === 1 ? '0' : '1' ?>"
+								role="switch" aria-label="Curso activo" aria-checked="<?= $estadoCurso === 1 ? 'true' : 'false' ?>">
+								<?= $estadoCurso === 1 ? 'ON - Activo' : 'OFF - Inactivo' ?>
+							</button>
+							<div class="form-text">El estado se guarda inmediatamente y la página se recarga.</div>
+						</form>
+					<?php else: ?>
+						<div class="alert alert-danger" role="alert">
+							<?= htmlspecialchars($errorEstado, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>
+						</div>
+					<?php endif; ?>
+
+					<?php if ($camposBloqueados): ?>
+						<div class="alert alert-warning" role="status">
+							<?= $inscriptosCurso === null
+								? htmlspecialchars($errorConteoInscriptos, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8')
+								: 'Este curso tiene inscriptos, por eso los datos generales (promotor, provincia, tipo, formato, fecha y auditorio) no se pueden modificar. Solo se pueden actualizar mientras no haya inscriptos.' ?>
+						</div>
+					<?php endif; ?>
 
 					<?php if ($esMaygasPractico && $bandasOk): ?>
 						<form id="form-eliminar-banda" action="curso_actualizar.php?id_curso=<?= (int) $row['id_curso'] ?>" method="post">
@@ -178,7 +266,7 @@ WHERE id_curso = $id_curso ";
 								<label class="col-sm-4 col-form-label">Promotor orador</label>
 								<div class="col-sm-8">
 									<div class="row mb-3">
-										<select class="form-control" name="promotor_curso" id="promotor_curso">
+										<select class="form-control" name="promotor_curso" id="promotor_curso" <?= $disabledAttr ?>>
 											<option value='<?= $row['promotor_curso'] ?>'><?= $row['promotor_curso'] ?></option>
 										<?php
 									}
@@ -201,7 +289,7 @@ WHERE id_curso = $id_curso ";
 								<div class="row mb-3">
 									<label class="col-sm-4 col-form-label">Provincia</label>
 									<div class="col-sm-8">
-										<select class="form-control" name="provincia_curso" id="provincia_curso">
+										<select class="form-control" name="provincia_curso" id="provincia_curso" <?= $disabledAttr ?>>
 											<option value='<?= $row['provincia_curso'] ?>'><?= $row['provincia_curso'] ?></option>
 											<?php
 											$consultap = "SELECT DISTINCT provincia
@@ -229,14 +317,14 @@ WHERE id_curso = $id_curso ";
 									<label class="col-sm-4 col-form-label">Tipo</label>
 									<div class="col-sm-8">
 										<div class="form-check">
-											<input class="form-check-input" type="radio" name="curso_tipo" value="virtual" <?php if ($row['curso_tipo'] == 'virtual') {
+											<input class="form-check-input" type="radio" name="curso_tipo" value="virtual" <?= $disabledAttr ?> <?php if ($row['curso_tipo'] == 'virtual') {
 																																echo "checked";
 																															} ?>>
 											<label class="form-check-label">
 												virtual
 											</label>
 											<br>
-											<input class="form-check-input" type="radio" name="curso_tipo" value="presencial" <?php if ($row['curso_tipo'] == 'presencial') {
+											<input class="form-check-input" type="radio" name="curso_tipo" value="presencial" <?= $disabledAttr ?> <?php if ($row['curso_tipo'] == 'presencial') {
 																																	echo "checked";
 																																} ?>>
 											<label class="form-check-label mb-2">
@@ -252,11 +340,11 @@ WHERE id_curso = $id_curso ";
 											<div class="col-sm-8">
 												<?php $curso_formato = $row['curso_formato'] === 'teorico' ? 'teorico' : 'practico'; ?>
 												<div class="form-check">
-													<input class="form-check-input" type="radio" name="curso_formato" id="curso_formato_practico" value="practico" <?= $curso_formato === 'practico' ? 'checked' : '' ?>>
+													<input class="form-check-input" type="radio" name="curso_formato" id="curso_formato_practico" value="practico" <?= $disabledAttr ?> <?= $curso_formato === 'practico' ? 'checked' : '' ?>>
 													<label class="form-check-label" for="curso_formato_practico">Práctico</label>
 												</div>
 												<div class="form-check">
-													<input class="form-check-input" type="radio" name="curso_formato" id="curso_formato_teorico" value="teorico" <?= $curso_formato === 'teorico' ? 'checked' : '' ?>>
+													<input class="form-check-input" type="radio" name="curso_formato" id="curso_formato_teorico" value="teorico" <?= $disabledAttr ?> <?= $curso_formato === 'teorico' ? 'checked' : '' ?>>
 													<label class="form-check-label" for="curso_formato_teorico">Teórico</label>
 												</div>
 											</div>
@@ -289,7 +377,7 @@ WHERE id_curso = $id_curso ";
 									<div class="row mb-3">
 										<label class="col-sm-4 col-form-label">Auditorio</label>
 										<div class="col-sm-8">
-											<input type="text" class="form-control" name='auditorio_curso' value='<?= $row['auditorio_curso'] ?>'>
+											<input type="text" class="form-control" name='auditorio_curso' value='<?= $row['auditorio_curso'] ?>' <?= $disabledAttr ?>>
 										</div>
 									</div>
 					</form>
@@ -316,10 +404,15 @@ WHERE id_curso = $id_curso ";
 												<div class="alert alert-danger" role="alert">
 													<?= htmlspecialchars($errorBandas, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>
 												</div>
+												<button class="btn btn-outline-primary" type="button" disabled>Sumar otra banda horaria</button>
 											<?php else: ?>
 												<?php if ($inscriptosCurso > 0): ?>
 													<div class="alert alert-warning" role="status">
-														El curso tiene inscriptos, reservas o personas en lista de espera. No se pueden agregar ni quitar bandas.
+														El curso tiene inscriptos, reservas o personas en lista de espera. Podés agregar bandas, pero no modificar ni quitar las existentes.
+													</div>
+												<?php elseif ($inscriptosCurso === null): ?>
+													<div class="alert alert-warning" role="status">
+														No se pudo verificar si hay inscriptos. Podés agregar bandas, pero no modificar ni quitar las existentes.
 													</div>
 												<?php else: ?>
 													<p class="text-body-secondary">
@@ -356,7 +449,7 @@ WHERE id_curso = $id_curso ";
 																				form="form-eliminar-banda"
 																				name="horario_id"
 																				value="<?= (int) $banda['horario_id'] ?>"
-																				<?= $inscriptosCurso > 0 ? 'disabled' : '' ?>
+																				<?= $inscriptosCurso !== 0 ? 'disabled' : '' ?>
 																				onclick="return confirm('¿Quitar esta banda horaria del curso?')">
 																				Quitar
 																			</button>
@@ -370,13 +463,13 @@ WHERE id_curso = $id_curso ";
 													<p class="text-body-secondary">Este curso todavía no tiene bandas horarias.</p>
 												<?php endif; ?>
 
-												<?php if ($inscriptosCurso === 0 && $espaciosMaygas !== []): ?>
+												<?php if ($espaciosMaygas !== []): ?>
 													<form id="form-agregar-bandas" class="mt-3" action="curso_actualizar.php?id_curso=<?= (int) $row['id_curso'] ?>" method="post">
 														<input type="hidden" name="id_curso" value="<?= (int) $row['id_curso'] ?>">
 														<input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrfBandas, ENT_QUOTES, 'UTF-8') ?>">
 														<input type="hidden" name="accion_banda" value="agregar">
 														<fieldset>
-														<legend class="h6">Agregar una banda horaria</legend>
+														<legend class="h6">Agregar bandas horarias</legend>
 														<div class="mb-3">
 															<label class="form-label" for="espacio-nuevas-bandas">Espacio</label>
 															<select class="form-control" id="espacio-nuevas-bandas" name="espacio_id" required>
@@ -389,27 +482,62 @@ WHERE id_curso = $id_curso ";
 															</select>
 														</div>
 
-														<div class="row g-2 align-items-end mb-3">
-															<div class="col-sm-4">
-																<label class="form-label" for="banda-inicio">Inicio</label>
-																<input class="form-control" id="banda-inicio" type="time" name="horario_inicio[]" required>
-															</div>
-															<div class="col-sm-4">
-																<label class="form-label" for="banda-fin">Fin</label>
-																<input class="form-control" id="banda-fin" type="time" name="horario_fin[]" required>
-															</div>
-															<div class="col-sm-4">
-																<label class="form-label" for="banda-cupo">Cupo</label>
-																<input class="form-control" id="banda-cupo" type="number" min="1" step="1" name="horario_cupo[]" required>
+														<div id="bandas-nuevas" data-max-franjas="<?= MAYGAS_MAX_FRANJAS ?>">
+															<div class="banda-nueva row g-2 align-items-end mb-3">
+																<div class="col-sm-4">
+																	<label class="form-label" for="banda-inicio-0">Inicio</label>
+																	<input class="form-control" id="banda-inicio-0" type="time" name="horario_inicio[]" required>
+																</div>
+																<div class="col-sm-4">
+																	<label class="form-label" for="banda-fin-0">Fin</label>
+																	<input class="form-control" id="banda-fin-0" type="time" name="horario_fin[]" required>
+																</div>
+																<div class="col-sm-3">
+																	<label class="form-label" for="banda-cupo-0">Cupo</label>
+																	<input class="form-control" id="banda-cupo-0" type="number" min="1" step="1" name="horario_cupo[]" required>
+																</div>
+																<div class="col-sm-1">
+																	<button class="btn btn-outline-danger btn-sm quitar-banda" type="button" aria-label="Quitar esta banda horaria" title="Quitar banda">
+																		&times;
+																	</button>
+																</div>
 															</div>
 														</div>
-														<button class="btn btn-success" type="submit">Agregar banda horaria</button>
+														<template id="plantilla-banda-horaria">
+															<div class="banda-nueva row g-2 align-items-end mb-3">
+																<div class="col-sm-4">
+																	<label class="form-label" for="banda-inicio-plantilla">Inicio</label>
+																	<input class="form-control" id="banda-inicio-plantilla" type="time" name="horario_inicio[]" required>
+																</div>
+																<div class="col-sm-4">
+																	<label class="form-label" for="banda-fin-plantilla">Fin</label>
+																	<input class="form-control" id="banda-fin-plantilla" type="time" name="horario_fin[]" required>
+																</div>
+																<div class="col-sm-3">
+																	<label class="form-label" for="banda-cupo-plantilla">Cupo</label>
+																	<input class="form-control" id="banda-cupo-plantilla" type="number" min="1" step="1" name="horario_cupo[]" required>
+																</div>
+																<div class="col-sm-1">
+																	<button class="btn btn-outline-danger btn-sm quitar-banda" type="button" aria-label="Quitar esta banda horaria" title="Quitar banda">
+																		&times;
+																	</button>
+																</div>
+															</div>
+														</template>
+														<div class="d-flex flex-wrap gap-2">
+															<button class="btn btn-outline-primary" id="agregar-banda" type="button">Sumar otra banda horaria</button>
+															<button class="btn btn-success" type="submit">Guardar bandas horarias</button>
+														</div>
 														</fieldset>
 													</form>
-												<?php elseif ($inscriptosCurso === 0): ?>
+												<?php else: ?>
 													<div class="alert alert-info mt-3" role="status">
-														No hay espacios disponibles para asignar. <a href="curso_practico_nuevo.php?id_curso=<?= (int) $row['id_curso'] ?>">Crear un espacio y configurar bandas</a>.
+														No hay espacios activos disponibles para asignar.
+														<?php if ($inscriptosCurso === 0): ?>
+															<a href="curso_practico_nuevo.php?id_curso=<?= (int) $row['id_curso'] ?>">Crear un espacio y configurar bandas</a>.
+														<?php endif; ?>
 													</div>
+													<button class="btn btn-outline-primary" type="button" disabled>Sumar otra banda horaria</button>
 												<?php endif; ?>
 											<?php endif; ?>
 										</section>
@@ -435,7 +563,104 @@ WHERE id_curso = $id_curso ";
 </body>
 <script>
 	function onSubmit(token) {
-		document.getElementById("form").submit();
+		const form = document.getElementById('form');
+		const bandsForm = document.getElementById('form-agregar-bandas');
+		if (!form.reportValidity()) {
+			return;
+		}
+
+		form.querySelectorAll('[data-banda-pendiente]').forEach((input) => input.remove());
+		if (bandsForm) {
+			const bandInputs = bandsForm.querySelectorAll('input[name="horario_inicio[]"], input[name="horario_fin[]"], input[name="horario_cupo[]"]');
+			const hasPendingBands = Array.from(bandInputs).some((input) => input.value !== '');
+			if (hasPendingBands) {
+				if (!bandsForm.reportValidity()) {
+					return;
+				}
+				const addHidden = (name, value) => {
+					const input = document.createElement('input');
+					input.type = 'hidden';
+					input.name = name;
+					input.value = value;
+					input.dataset.bandaPendiente = '1';
+					form.appendChild(input);
+				};
+				addHidden('agregar_bandas', '1');
+				addHidden('csrf_bandas', bandsForm.elements.csrf_token.value);
+				addHidden('espacio_id', bandsForm.elements.espacio_id.value);
+				bandInputs.forEach((input) => addHidden(input.name, input.value));
+			}
+		}
+		form.submit();
+	}
+
+	const bandsContainer = document.getElementById('bandas-nuevas');
+	const addBandButton = document.getElementById('agregar-banda');
+	const bandTemplate = document.getElementById('plantilla-banda-horaria');
+	let nextBandIndex = 1;
+
+	function updateBandButtons() {
+		if (!bandsContainer || !addBandButton) {
+			return;
+		}
+
+		const bands = bandsContainer.querySelectorAll('.banda-nueva');
+		const maxBands = Number(bandsContainer.dataset.maxFranjas);
+		bandsContainer.querySelectorAll('.quitar-banda').forEach((button) => {
+			button.disabled = bands.length === 1;
+		});
+		addBandButton.disabled = bands.length >= maxBands;
+	}
+
+	if (bandsContainer && addBandButton && bandTemplate) {
+		addBandButton.addEventListener('click', () => {
+			const maxBands = Number(bandsContainer.dataset.maxFranjas);
+			if (bandsContainer.querySelectorAll('.banda-nueva').length >= maxBands) {
+				return;
+			}
+
+			const band = bandTemplate.content.firstElementChild.cloneNode(true);
+			const index = nextBandIndex++;
+			[
+				['inicio', 'horario_inicio'],
+				['fin', 'horario_fin'],
+				['cupo', 'horario_cupo'],
+			].forEach(([field, name]) => {
+				const input = band.querySelector(`input[name="${name}[]"]`);
+				const label = band.querySelector(`label[for="banda-${field}-plantilla"]`);
+				input.id = `banda-${field}-${index}`;
+				label.htmlFor = input.id;
+			});
+			bandsContainer.appendChild(band);
+			updateBandButtons();
+		});
+
+		bandsContainer.addEventListener('click', (event) => {
+			const button = event.target.closest('.quitar-banda');
+			if (button && bandsContainer.querySelectorAll('.banda-nueva').length > 1) {
+				button.closest('.banda-nueva').remove();
+				updateBandButtons();
+			}
+		});
+		updateBandButtons();
+	}
+
+	const stateForm = document.getElementById('form-estado-curso');
+	const courseForm = document.getElementById('form');
+	if (stateForm && courseForm) {
+		const generalFields = ['promotor_curso', 'provincia_curso', 'fecha_curso', 'auditorio_curso', 'curso_tipo', 'curso_formato'];
+		const generalValues = () => {
+			const data = new FormData(courseForm);
+			return JSON.stringify(generalFields.map((name) => data.getAll(name)));
+		};
+		const initialGeneralValues = generalValues();
+		stateForm.addEventListener('submit', (event) => {
+			const pendingBands = bandsContainer && Array.from(bandsContainer.querySelectorAll('input')).some((input) => input.value !== '');
+			if ((generalValues() !== initialGeneralValues || pendingBands)
+				&& !confirm('Al cambiar el estado se perderán los cambios sin guardar. ¿Continuar?')) {
+				event.preventDefault();
+			}
+		});
 	}
 </script>
 

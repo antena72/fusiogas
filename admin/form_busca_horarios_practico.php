@@ -19,7 +19,12 @@ if ($courseId === false || $dni === false) {
 
 try {
     $slots = maygas_listar_horarios_disponibles($conn, $courseId, $dni);
-    echo json_encode(['slots' => $slots], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+    $reservations = maygas_reservas_otros_practicos($conn, $dni, $courseId);
+    echo json_encode([
+        'slots' => $slots,
+        'otras_reservas' => $reservations,
+        'confirmacion_cambio' => $reservations === [] ? '' : maygas_token_cambio_reserva($reservations, $courseId),
+    ], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
 } catch (InvalidArgumentException $exception) {
     http_response_code(400);
     echo json_encode(['error' => $exception->getMessage()], JSON_UNESCAPED_UNICODE);

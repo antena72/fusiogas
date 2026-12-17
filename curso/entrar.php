@@ -29,6 +29,7 @@ if (isset($_REQUEST['username'])) {
       if ($data['clave'] != $password) {
         header('Location: curso_login_denuevo.php');
       } else {
+        unset($_SESSION['s_admin_id']);
         $_SESSION["s_username"] = $data['usuario'];
         echo "Has sido logueado correctamente " . $_SESSION['s_username'] . " y puedes acceder al index.php.";
         header('Location: index.php');

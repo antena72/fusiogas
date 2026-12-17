@@ -1,6 +1,5 @@
 <?php
 session_start();
-session_write_close();
 ?>
 <!DOCTYPE html>
 <html lang="es">
@@ -61,15 +60,14 @@ include_once 'inc_head.php';
 
         <?php
          if (isset($_SESSION['mensaje']) != '' ) {
+             $color = $_SESSION['mensaje_color'] ?? 'success';
+             if (!in_array($color, ['success', 'warning', 'danger', 'secondary'], true)) {
+                 $color = 'secondary';
+             }
          ?>
         <!-- mensaje -->
-        <div id="mensaje" class="row bg-success text-white mb-3 p-3 mb-4 justify-content-center">
+        <div id="mensaje" class="row bg-<?= $color ?> <?= $color === 'warning' ? 'text-dark' : 'text-white' ?> mb-3 p-3 mb-4 justify-content-center" role="status">
             <?php
-            if (!isset($_SESSION['mensaje_color'])) {
-                $color = "secondary";
-            } else {
-                $color = $_SESSION['mensaje_color'];
-            }
             if (isset($_SESSION['mensaje'])) {
 
                 echo '
@@ -81,6 +79,7 @@ include_once 'inc_head.php';
               ';
 
                 unset($_SESSION['mensaje']);
+                unset($_SESSION['mensaje_color']);
             }
 
             ?>

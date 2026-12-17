@@ -20,12 +20,17 @@ before the curl commands. Do not type the angle-bracket placeholders literally.
 BASE_URL must include the host (and any app path prefix, if applicable), for
 example "https://staging.example.com" or "http://localhost/fusiogas".
 Use the course codes shown for existing courses in the staging admin.
+Before testing reCAPTCHA flows, configure RECAPTCHA_SECRET and
+RECAPTCHA_LEGACY_SECRET in the PHP server environment. Use the secrets paired
+with their existing site keys; never commit the values. The previous secrets
+and SFTP password should be rotated because they appeared in Git history.
 
 1. PHP CHECKS
 -------------
 Run from the project root:
 
   php tests/aviso_examen_test.php
+  php tests/inscriptos_lista_espera_test.php
   php -l admin/curso_aviso_examen.php
   php -l admin/php/maygas_examen.php
   php -l tests/aviso_examen_test.php
@@ -40,6 +45,7 @@ PASS: the test command reports PASS for each case (it requires PHP CLI with
 PDO SQLite); the syntax commands report "No syntax errors detected". The test
 uses synthetic data and a fake mail function; it does not send real email.
 Two mail-server error messages are expected from simulated failures. The
+waitlist test also logs an expected simulated database error. The
 SQLite test does not replace testing against MySQL or the full web flow.
 
 2. PUBLIC QR FORMS
@@ -71,6 +77,25 @@ Use synthetic values, for example:
 [ ] Repeat with a second unused test DNI after making all bands full.
     PASS: the form offers the waitlist; submit it and confirm the result says
     the registrant is on the waitlist.
+[ ] With a synthetic DNI, confirm a future practical MAYGAS reservation, then
+    try to book another future practical course through QR, admin, and promoter.
+    PASS: each form shows the existing course, date, place and time, and requires
+    confirmation. Cancel preserves the reservation; confirming cancels it and
+    books the new course. Past or cancelled reservations do not block booking.
+[ ] While one confirmation page is open, change the existing reservation in
+    another session. PASS: the outdated confirmation is rejected; the updated
+    course details are shown before trying again.
+[ ] Join the waitlist for a different full course while holding a confirmed
+    future reservation. PASS: the existing reservation and its course assignment
+    are preserved, and joining the waitlist does not require cancelling it.
+[ ] Open "Cursos > Lista de espera Maygas" in admin.
+    PASS: every waitlist entry is listed with its course and waiting date;
+    each available installer's surname opens the correct registration record.
+[ ] Apply admin/sql/maygas_lista_espera_general.sql on staging. From an
+    installer record without a practical course, choose "Agregar a lista de
+    espera práctica". PASS: the general waitlist shows the installer with
+    "Sin curso asignado"; no email is sent. Repeating the action reports the
+    existing entry, and any confirmed reservations remain unchanged.
 [ ] Check the mail-capture inbox.
     PASS: the waitlist notification is received, or the result explicitly
     reports that notification could not be sent.
@@ -82,12 +107,31 @@ Use synthetic values, for example:
     list (admin/examenes/examenes.php) open without PHP/database errors.
 [ ] Edit and save one FUSIOGAS course, then one MAYGAS course.
     PASS: after each save, the course list is filtered to that course's brand.
-[ ] After applying admin/maygas_examen_curso.sql on staging, open a MAYGAS
-    theoretical course, choose "Vincular examen", and enter an active exam ID.
+[ ] Apply admin/sql/curso_activo_migration.sql once on staging. Open a course
+    with registrants, switch its status off and reopen it, then switch it on.
+    PASS: each status is saved immediately and persists after reopening;
+    the deactivation message says existing enrollments remain, the course
+    details page shows the current status, and changing the switch warns
+    before discarding other unsaved changes.
+[ ] If maygas_examen_curso does not exist on staging, apply only its CREATE TABLE
+    statement from admin/sql/maygas.sql. Open a MAYGAS theoretical course,
+    choose "Vincular examen", and enter an active exam ID.
     PASS: the exam is shown after saving and reopening. Replace it with another
     active ID, then remove it; each change persists.
+[ ] On a theoretical MAYGAS course without an exam, select "No vincular ningún
+    examen". PASS: the course opens and remains without a linked exam. For a
+    course with an exam, use "Quitar vínculo y dejar sin examen" and reopen it:
+    PASS: the existing link is removed.
 [ ] Try a nonexistent or inactive exam ID.
     PASS: the request is rejected and the previously linked exam is unchanged.
+[ ] Open the MAYGAS course list with practical courses, theoretical courses
+    with an assigned exam, and theoretical courses without one.
+    PASS: the Examen column shows N/A, the assigned ID, or a light-red
+    "Sin asignar" cell, respectively. Other course lists have no Examen column.
+[ ] Create a theoretical MAYGAS course with an active exam ID; reopen its exam
+    page. PASS: the ID is linked. Repeat without an ID, and try invalid or
+    inactive IDs: the optional course is created, but invalid IDs are rejected
+    before creation. The ID field is hidden for other course types.
 [ ] Open "Avisar examen por correo" for a theoretical MAYGAS course with an
     active assigned exam. With MAYGAS_EXAM_PORTAL_URL unset, verify the send
     button is disabled and a direct POST is also rejected.
@@ -100,6 +144,57 @@ Use synthetic values, for example:
     submitted form does not resend; a new confirmed send can repeat notices.
 [ ] Open a practical MAYGAS course and a FUSIOGAS course.
     PASS: neither displays the exam-link button.
+[ ] On staging, create maygas_aviso_examen_asistencia using its CREATE TABLE
+    in admin/sql/maygas.sql. With a mail-capture server, open attendance for a
+    theoretical MAYGAS course with a unique course code and linked active exam.
+    Mark one synthetic registrant present and another absent, then select
+    "cargar asistencia y aviso de examen".
+    PASS: attendance is saved; only the present registrant receives the
+    requested subject and URL. Saving again does not resend to that person.
+[ ] Mark another synthetic registrant present and save again.
+    PASS: only the newly present registrant is notified. A failed delivery
+    attempt can be retried; an "enviando" record must be reviewed before retry.
+    Without an active linked exam, attendance is saved but no notice is sent,
+    and the page reports why. Practical and FUSIOGAS buttons remain unchanged.
+[ ] Open attendance for theoretical MAYGAS courses with no linked exam, an
+    inactive exam, and an active exam. PASS: a warning appears before saving
+    only for the first two, without blocking attendance. Practical MAYGAS and
+    FUSIOGAS courses do not show the warning.
+[ ] Open a practical MAYGAS course with registrants and an active venue.
+    Add two new time bands from "Editar curso".
+    PASS: both bands persist; existing bands cannot be edited or removed,
+    and the general course fields remain locked.
+[ ] Repeat for a practical MAYGAS course without registrants.
+    PASS: adding bands still works and existing bands can be edited or removed.
+[ ] Try adding a band with an existing venue and start time.
+    PASS: the request is rejected without changing existing bands.
+[ ] From "Editar curso", enter a new band and press "Modificar curso".
+    PASS: the band is saved and the course list opens, including when the
+    course has registrants. Without changes, the button returns to the list.
+[ ] For a course without registrants, change a general field and enter a
+    duplicate band, then press "Modificar curso".
+    PASS: the error is shown and neither the general field nor the band changes.
+[ ] Open course details as an administrator and as a promoter.
+    PASS: neither the details nor the list displays a delete-course button.
+[ ] Using a disposable staging course with synthetic enrollments, sign in
+    again as an administrator and open curso_eliminar.php directly.
+    PASS: a single confirmation page shows the number of enrolled people.
+    Cancel keeps the course; confirming deletes only the course, preserves
+    enrollment records, and returns to the list. The list has no delete button.
+[ ] Open the same confirmation flow, add a staging enrollment in another
+    session, and then confirm. PASS: deletion is blocked and a fresh warning
+    is shown on returning to the course. Confirm that a promoter cannot see
+    or access the delete action.
+[ ] Open two course confirmation pages in the same admin session. PASS: opening
+    the second page does not invalidate the first page's confirmation.
+[ ] Repeat with a disposable staging course without enrollments. PASS: the
+    confirmation page shows zero enrolled people, and only POST with a valid
+    confirmation and CSRF token deletes the course. GET, cancel, and POST
+    with an invalid token do not delete it.
+[ ] Repeat with JavaScript disabled. PASS: the same confirmation page works.
+[ ] If the staging schema has a foreign key with ON DELETE CASCADE referencing
+    courses, attempt to delete a disposable course. PASS: deletion is refused
+    and related records remain untouched.
 [ ] Sign out and open an admin page again.
     PASS: access is redirected to login.
 

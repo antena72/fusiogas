@@ -39,13 +39,20 @@
 		$tipoTitulo = "Todos los cursos";
 		$condicion = "";
 	}
+	$mostrarExamen = $tipo === 'maygas';
+	$columnasTabla = $mostrarExamen ? 11 : 10;
 	?>
 	<div class="container">
 		<section class="p-2 row">
 			<h3><?= $tipoTitulo ?></h3>
-			<table class="table table-striped table-sm small">
+			<?php $flashEliminado = $_SESSION['curso_eliminado_flash'] ?? ''; unset($_SESSION['curso_eliminado_flash']); ?>
+			<?php if (is_string($flashEliminado) && $flashEliminado !== ''): ?>
+				<div class="alert alert-success" role="status"><?= htmlspecialchars($flashEliminado, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></div>
+			<?php endif; ?>
+			<p class="small mb-2">Verde: curso activo. Gris: curso inactivo.</p>
+			<table class="table table-sm small">
 				<tr class="titulos">
-					<td colspan="11" align="right"><a class="btn btn-secondary text-white" href="curso_nuevo.php"><strong>+</strong> agregar curso</a></td>
+					<td colspan="<?= $columnasTabla ?>" align="right"><a class="btn btn-secondary text-white" href="curso_nuevo.php"><strong>+</strong> agregar curso</a></td>
 				</tr>
 				<tr class="titulos">
 					<th>Nombre</th>
@@ -56,12 +63,14 @@
 					<th>Marca</th>
 					<th>Tipo</th>
 					<th>Formato</th>
-					<th colspan="3"></th>
+					<?php if ($mostrarExamen): ?>
+						<th>Examen</th>
+					<?php endif; ?>
+					<th colspan="2"></th>
 				</tr>
 
 				<?php
 				include_once ("datos.php");
-
 				$countQuery = "SELECT COUNT(*) AS total FROM fusiogas_cursos $condicion";
 				$countResult = $conn->query($countQuery);
 				$countRow = $countResult->fetch_assoc();
@@ -70,6 +79,8 @@
 				$pagina = min($pagina, $totalPaginas);
 				$offset = ($pagina - 1) * $porPagina;
 
+				$campoExamen = $mostrarExamen ? ', ec.examen_id AS examen_id' : '';
+				$joinExamen = $mostrarExamen ? 'LEFT JOIN maygas_examen_curso ec ON ec.curso_id = fusiogas_cursos.id_curso' : '';
 				$query = "SELECT 
 				id_curso, 
 				nombre_curso,
@@ -81,42 +92,77 @@
 				DATE_FORMAT(fecha_curso, '%d-%m-%y') AS fecha_castellano, 
 				curso_tipo,
 				curso_formato,
-				curso_marca
+				curso_marca,
+				curso_activo
+				$campoExamen
 				FROM fusiogas_cursos
+				$joinExamen
 				$condicion
 				ORDER BY fecha_curso DESC, id_curso DESC
 				LIMIT $porPagina OFFSET $offset
 				";
 
-				$result_rs = $conn->query($query);
+				$result_rs = false;
+				$errorListado = '';
+				try {
+					$result_rs = $conn->query($query);
+					if ($result_rs === false) {
+						throw new RuntimeException($conn->error);
+					}
+				} catch (mysqli_sql_exception | RuntimeException $exception) {
+					error_log('No se pudo cargar el listado de cursos: ' . $exception->getMessage());
+					$errorListado = $mostrarExamen
+						? 'No se pudo cargar el listado. Verificá la conexión y las tablas de cursos y exámenes.'
+						: 'No se pudo cargar el listado. Verificá la conexión y la migración del estado de los cursos.';
+				}
 
-				if ($result_rs->num_rows > 0) {
+				if ($errorListado !== '') {
+					echo '<tr><td colspan="' . $columnasTabla . '"><div class="alert alert-danger" role="alert">' . htmlspecialchars($errorListado, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . '</div></td></tr>';
+				} elseif ($result_rs->num_rows > 0) {
 					while ($row = $result_rs->fetch_assoc()) {
-						echo "<tr>";
+						$estado = $row['curso_activo'];
+						$estadoTexto = in_array($estado, [1, '1'], true)
+							? 'Activo'
+							: (in_array($estado, [0, '0'], true) ? 'Inactivo' : 'Estado desconocido');
+						$claseEstado = $estadoTexto === 'Activo' ? 'table-success' : ($estadoTexto === 'Inactivo' ? 'table-secondary' : '');
+						echo "<tr class='" . $claseEstado . "'>";
 
-						//muestra el nombre del curso que corresponde
-						if ($row['curso_marca'] == "fusiogas") {
-							echo "<td nowrap><p class='text'>" . substr($row['ano_fecha_curso'], -2) . "-" . number_pad($row['nombre_curso'], 4) . "</p></td>";
-						}else{
-							echo "<td nowrap><p class='text'>" . substr($row['ano_fecha_curso'], -2) . "-" . number_pad($row['nombre_curso_maygas'], 4) . "</p></td>";
-						}
+						$codigoCurso = $row['curso_marca'] == 'fusiogas' ? $row['nombre_curso'] : $row['nombre_curso_maygas'];
+						echo "<td nowrap><p class='text'>" . substr($row['ano_fecha_curso'], -2) . "-" . number_pad($codigoCurso, 4)
+							. ($estadoTexto === 'Estado desconocido'
+								? " <span class='text-danger'>Estado desconocido</span>"
+								: " <span class='visually-hidden'>Curso " . $estadoTexto . "</span>")
+							. "</p></td>";
 						
 						echo "<td><p>" . ucwords($row['promotor_curso']) . "</p></td><td><p class='text'>" . $row['provincia_curso'] . "</p></td><td nowrap><p>" . $row['fecha_castellano'] . "</p></td>";
 						echo "<td><p>" . $row['auditorio_curso'] . "</p></td>";
 						echo "<td><p>" . $row['curso_marca'] . "</p></td>";
 						echo "<td><p class='text-center'>" . $row['curso_tipo'] . "</p></td>";
 						echo "<td><p class='text-center'>" . $row['curso_formato'] . "</p></td>";
+						if ($mostrarExamen) {
+							if ($row['curso_formato'] === 'practico') {
+								echo "<td class='text-center'>N/A</td>";
+							} elseif ($row['curso_formato'] === 'teorico') {
+								if ($row['examen_id'] === null) {
+									echo "<td class='table-danger text-center'>Sin asignar</td>";
+								} else {
+									echo "<td class='text-center'>" . (int) $row['examen_id'] . "</td>";
+								}
+							} else {
+								echo "<td class='text-center'>—</td>";
+							}
+						}
 
 						echo "<td><a class='btn btn-sm btn-secondary text-white'  href='curso.php?id_curso=" . $row['id_curso'] . "''>ver</a></td>";
-						echo "<td><a class='btn btn-sm btn-secondary text-white'  href='curso_actualizar.php?id_curso=" . $row['id_curso'] . "''>editar</a></td><td><a class='btn btn-sm btn-secondary text-white' href='curso_eliminar.php?id_curso=" . $row['id_curso'] . "'>borrar</a></td></tr>";
+						echo "<td><a class='btn btn-sm btn-secondary text-white'  href='curso_actualizar.php?id_curso=" . $row['id_curso'] . "''>editar</a></td></tr>";
 					}
 				}
 				?>
 			</table>
-			<?php if ($totalCursos > 0) { ?>
+			<?php if ($errorListado === '' && $totalCursos > 0) { ?>
 				<p class="text-center small">Mostrando <?= $offset + 1 ?> a <?= min($offset + $porPagina, $totalCursos) ?> de <?= $totalCursos ?> cursos</p>
 			<?php } ?>
-			<?php if ($totalPaginas > 1) {
+			<?php if ($errorListado === '' && $totalPaginas > 1) {
 				$primeraPagina = max(1, $pagina - 2);
 				$ultimaPagina = min($totalPaginas, $primeraPagina + 4);
 				$primeraPagina = max(1, $ultimaPagina - 4);

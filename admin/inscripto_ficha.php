@@ -419,6 +419,17 @@ echo $salidaLogin;
                     //busca si hay datos de curso maygas 
                                  
                     $maygas = buscarDatosCursoMaygas($conn, $id);
+                    $maygas += array_fill_keys([
+                        'contacto_alta', 'contacto_fecha', 'contacto_forma', 'contacto_estado',
+                        'fecha_curso', 'asistio', 'curso', 'curso_calificacion', 'curso_marca',
+                        'nombre_curso_maygas', 'cupon', 'cupon_comercio'
+                    ], null);
+                    $esperaGeneralFlash = $_SESSION['espera_general_flash'] ?? null;
+                    if (is_array($esperaGeneralFlash) && ($esperaGeneralFlash['id'] ?? null) === $id) {
+                        unset($_SESSION['espera_general_flash']);
+                    } else {
+                        $esperaGeneralFlash = null;
+                    }
                     $reservasPractico = [];
                     $errorReservasPractico = '';
                     $esMaygasPractico = ($maygas['curso_marca'] ?? '') === 'maygas'
@@ -447,6 +458,16 @@ echo $salidaLogin;
                         <div class="col-12 mt-3 text-center">
                             <img class="img-thumbnail border-0 mt-1 mb-2" src="../img/logo_maygas.png" alt="logo maygas">
                         </div>
+                        <?php if ($esperaGeneralFlash): ?>
+                            <div class="alert alert-<?= $escapeHtml($esperaGeneralFlash['tipo']) ?>" role="status">
+                                <?= $escapeHtml($esperaGeneralFlash['mensaje']) ?>
+                            </div>
+                        <?php endif; ?>
+                        <form method="post" action="inscripto_lista_espera_grabar.php" class="mb-3">
+                            <input type="hidden" name="id" value="<?= (int) $id ?>">
+                            <input type="hidden" name="csrf_token" value="<?= $escapeHtml(maygas_csrf_token()) ?>">
+                            <button type="submit" class="btn btn-outline-success btn-sm">Agregar a lista de espera práctica</button>
+                        </form>
 
                         <!-- matricula maygas -->
                         <div class="col-12 mt-2">
@@ -470,7 +491,7 @@ echo $salidaLogin;
                             <br>
                             Fecha del contacto:
                             <?php
-                            if ($maygas['contacto_fecha'] == '00/00/0000') {
+                            if (empty($maygas['contacto_fecha']) || $maygas['contacto_fecha'] == '00/00/0000' || $maygas['contacto_fecha'] == '0000-00-00') {
                                 echo "Aún no ha sido contactado";
                             } else {
                                 echo '<span class="text-nowrap">' . $escapeHtml(formatSqlDate($maygas['contacto_fecha'])) . '</span>';
